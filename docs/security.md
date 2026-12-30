@@ -161,10 +161,10 @@ The metrics port (Prometheus export) answers HTTP 200 without a token and withou
 With `provider.metrics: true`, Prometheus on the head reads the metrics port of each worker every 15 seconds, over the internet and without TLS.
 
 - Anyone on the network path between a worker and the head can read these metrics: the use of CPU, GPU, memory and disk, and the names of your tasks and actors.
-- Anyone on the path can also change them. So a chart can show wrong values.
+- Anyone on the path, and the host of a worker, can also change them. So a chart can show wrong values, and the charts can stop. Limits on each scrape and on the memory of the two containers protect the Ray head.
 - The metrics hold no key and no token.
-- Prometheus and Grafana have no login. Code that runs on the head can read all metrics from them.
-- ray-vast does not give the secrets of the head to the two containers.
+- Prometheus and Grafana have no login. A person with SSH access to the head and code that runs on the head can read all metrics.
+- The two containers can read `/tmp/ray` of the head. This includes the logs of Ray and of your jobs, and the `env_vars` of a `runtime_env`. They cannot read the cluster token, the vast key or the CA key.
 
 ### Worker ports are open to the internet
 

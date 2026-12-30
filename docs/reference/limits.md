@@ -123,8 +123,8 @@ Ray traffic between the head and the workers goes over the public internet.
 
 ## Time-series charts need `provider.metrics`
 
-Without `provider.metrics: true`, the Ray Dashboard says `Time-series charts are hidden`. Its tables and logs work.
-You cannot turn the charts on for a cluster that runs. Read [`provider.metrics`](configuration.md#providermetrics).
+Without `provider.metrics: true`, the Ray dashboard says `Time-series charts are hidden`. Its tables and logs work.
+Read [`provider.metrics`](configuration.md#providermetrics).
 
 ## The registry login does not renew
 

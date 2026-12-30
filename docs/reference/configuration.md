@@ -34,7 +34,7 @@ ray-vast does not use the Ray fields `file_mounts`, `setup_commands`, `initializ
 | `image_login_env` | string | not set | For a private image only: the name of the variable that holds the registry login. `up` reads the variable from the environment, then from `.env` in the current directory. Its value has the form `-u <user> -p <token> <registry>`. The registry is required. For Docker Hub, it is `docker.io`. Do not put the login itself in the YAML. Read [Use a private image](../how-to/node-types.md#use-a-private-image). |
 | `max_dollars_per_hour` | number above 0 | required | Limit for the sum of `dph_total` over all workers and candidates. The provider does not rent above it. A missing value is an error, not "no limit". |
 | `candidate_factor` | integer | `2` | The provider rents up to this many candidates for each slot. It destroys the extra candidates when the slots are full. |
-| `metrics` | boolean | `false` | `true` starts Prometheus and Grafana on the head. Then the Ray Dashboard shows its time-series charts. Read [`provider.metrics`](#providermetrics). |
+| `metrics` | boolean | `false` | `true` starts Prometheus and Grafana on the head. Then the Ray dashboard shows its time-series charts. Read [`provider.metrics`](#providermetrics). |
 
 ray-vast sets `type`, `module` and `disable_node_updaters` itself. Do not set them.
 
@@ -43,14 +43,13 @@ The vast API key is not a config field. ray-vast reads it from the first of thes
 ### `provider.metrics`
 
 With `metrics: true`, `up` starts two more containers on the head: `ray-vast-prometheus` and `ray-vast-grafana`.
-Prometheus collects the metrics of the head and of each worker every 15 seconds. The Ray Dashboard shows them as time-series charts.
+Prometheus collects the metrics of the head and of each worker every 15 seconds. The Ray dashboard shows them as time-series charts.
 
 - Set the field before `up`. To change it, run `ray-vast down` and `ray-vast up`.
 - The browser loads the charts from port 3000 on your laptop. [`ray-vast dashboard`](cli.md#ray-vast-dashboard) forwards this port.
-- Prometheus keeps the data for at most 3 days and at most 2 GB. `down` deletes the data.
-- Grafana has no login. Only a person with SSH access to the head can open it. The charts are read-only.
-- The two containers use about 400 MB of memory with 100 scraped targets, and about 2.4 GB of disk for the images.
-- The metrics of the workers travel without encryption. Read [The metrics are not encrypted](../security.md#the-metrics-are-not-encrypted).
+- Prometheus keeps the data for at most 3 days, and about 2 GB. `down` deletes the data.
+- The two containers use about 400 MB of memory with 100 scraped targets. Each one can use at most 1 GB. The images use about 2.4 GB of disk.
+- Grafana has no login, and the metrics of the workers travel without encryption. Read [The metrics are not encrypted](../security.md#the-metrics-are-not-encrypted).
 
 ## `available_node_types`: the head
 

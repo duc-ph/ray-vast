@@ -55,6 +55,8 @@ def test_prometheus_and_grafana_show_the_metrics_of_a_worker(record, new_cluster
         record.check("Grafana has the 8 dashboards of Ray, without a login", titles.ok, titles.seen or titles.error)
         status = on_head(f"{GRAFANA}/api/user", "-u", "admin:admin", "-o", "/dev/null", "-w", "%{http_code}")
         record.check("Grafana refuses admin/admin", status == "401", status)
+        status = on_head(f"{GRAFANA}/api/search", "-H", "Host: evil.example:3000", "-o", "/dev/null", "-w", "%{http_code}")
+        record.check("Grafana does not answer under another host name", status == "301", status)
 
         with cluster.tunnel() as env:
             token = Path(env["RAY_AUTH_TOKEN_PATH"]).read_text()

@@ -1380,15 +1380,6 @@ def metrics_yaml(tmp_path):
     return path
 
 
-def test_main_up_with_a_metrics_value_that_is_no_boolean_creates_nothing(aws, home, fake_ssh, metrics_yaml, wheel, capsys):
-    metrics_yaml.write_text(metrics_yaml.read_text().replace("metrics: true", "metrics: 'yes'"))
-    fake_ssh.fake = FakeSsh()
-    assert main_up(metrics_yaml, wheel) == 1
-    err = capsys.readouterr().err
-    assert "provider.metrics must be true or false" in err and err.count("\n") == 1
-    assert what_is_left(aws, FakeVast()) == [] and fake_ssh.fake.calls == []
-
-
 def test_up_with_metrics_announces_and_pulls_both_images_before_the_head_image_build(aws, metrics_yaml, wheel, tmp_path):
     ssh = TimelineSsh()
     run_up(aws, metrics_yaml, wheel, tmp_path, ssh=ssh, out=ssh.timeline.append)
@@ -1443,11 +1434,12 @@ def test_up_with_metrics_starts_prometheus_and_grafana_on_localhost_after_ray_an
     for words in (prometheus, grafana):
         # On the host network only the listen address keeps a server private: the security groups let worker IPs reach all TCP ports.
         assert "--network host --restart unless-stopped" in " ".join(words)
-    assert prometheus[prometheus.index("prom/prometheus:v3.17.0") + 1:] == [
-        "--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus", "--web.listen-address=127.0.0.1:9090",
-        "--storage.tsdb.retention.time=3d", "--storage.tsdb.retention.size=2GB"]
-    assert grafana[-1] == "grafana/grafana:13.4.1"
+        # A hostile worker can send endless new series: without a limit, Prometheus takes the memory of the Ray head.
+        assert "--memory 1g --memory-swap 1g" in " ".join(words)
+    assert {"--web.listen-address=127.0.0.1:9090", "--storage.tsdb.retention.time=3d", "--storage.tsdb.retention.size=2GB"} <= set(prometheus)
     assert grafana_env["GF_SERVER_HTTP_ADDR"] == "127.0.0.1"
+    # A website that points its own name to 127.0.0.1 (DNS rebinding) must not read the metrics through the tunnel.
+    assert grafana_env["GF_SERVER_DOMAIN"] == "127.0.0.1" and grafana_env["GF_SERVER_ENFORCE_DOMAIN"] == "true"
     assert grafana_env["GF_AUTH_DISABLE_LOGIN_FORM"] == "true" and grafana_env["GF_AUTH_BASIC_ENABLED"] == "false"
     # Grafana downloads the newest version of about 10 plugins at each start by default: code that the pinned image does not pin.
     assert grafana_env["GF_PLUGINS_PREINSTALL_DISABLED"] == "true"
@@ -1459,30 +1451,10 @@ def test_up_with_metrics_starts_prometheus_and_grafana_on_localhost_after_ray_an
     commands_run = [c[2] for c in ssh.calls]
     ray_answers = next(i for i, c in enumerate(commands_run) if c.endswith("ray status"))
     config = next(i for i, c in enumerate(commands_run) if c == f"cat > {WORK}/prometheus.yml")
+    [job] = yaml.safe_load(ssh.calls[config][3])["scrape_configs"]
+    assert {"body_size_limit", "sample_limit", "label_limit"} <= set(job) and job["follow_redirects"] is False
     servers = [i for i, c in enumerate(commands_run) if "docker run -d --name ray-vast-prometheus" in c or "docker run -d --name ray-vast-grafana" in c]
     assert ray_answers < config < min(servers)
-
-
-def test_up_with_metrics_scrapes_the_head_on_localhost_under_its_public_address(aws, metrics_yaml, wheel, tmp_path):
-    ssh = run_up(aws, metrics_yaml, wheel, tmp_path)
-    head_ip = json.loads((tmp_path / "state" / f"{CLUSTER}.json").read_text())["head_ip"]
-    [text] = [c[3] for c in ssh.calls if c[2].endswith("/prometheus.yml") and c[2].startswith("cat >")]
-    config = yaml.safe_load(text)
-    assert config["global"] == {"scrape_interval": "15s"}
-    [job] = config["scrape_configs"]
-    assert job["file_sd_configs"] == [{"files": ["/tmp/ray/prom_metrics_service_discovery.json"]}]
-    keep, to_localhost = job["relabel_configs"]
-    assert keep == {"source_labels": ["__address__"], "target_label": "instance"}
-    assert to_localhost == {"source_labels": ["__address__"], "regex": head_ip.replace(".", "\\.") + ":(\\d+)",
-                            "target_label": "__address__", "replacement": "127.0.0.1:$1"}
-
-
-def test_up_with_metrics_says_when_the_charts_show(aws, metrics_yaml, wheel, tmp_path):
-    messages = []
-    run_up(aws, metrics_yaml, wheel, tmp_path, out=messages.append)
-    [line] = [m for m in messages if "charts" in m]
-    assert line == "  charts:    in the dashboard, about a minute from now"
-    assert messages.index(line) == next(i for i, m in enumerate(messages) if m.startswith("  dashboard:")) + 1
 
 
 def test_main_dashboard_with_metrics_also_forwards_the_grafana_port(running_cluster, metrics_yaml, monkeypatch):

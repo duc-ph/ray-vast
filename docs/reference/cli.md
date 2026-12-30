@@ -87,7 +87,7 @@ With `provider.metrics: true`, `up` prints two more lines:
 `up` adds lines that start with `warning:` when they apply. They come in this order:
 
 1. After the `the head image will install` line: the warnings of the YAML checks (`CPU` above 54).
-2. After the `pulling` line: an untested Ray version in the image.
+2. After the `pulling <provider.image>` line: an untested Ray version in the image.
 
 Rules:
 

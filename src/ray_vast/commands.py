@@ -35,7 +35,7 @@ from .vast_api import VastClient, VastError, label, parse_image_login, redact, s
 TAG_KEY = "ray-vast-cluster"
 SECURITY_GROUPS = 5
 BUILD_TIMEOUT = 600  # seconds for `python -m build` on the laptop
-HEAD_IMAGE_TIMEOUT = 1800  # seconds for `docker build` on the head, with the pull of `provider.image`
+HEAD_IMAGE_TIMEOUT = 1800  # seconds for one step on the head that pulls images: `docker build`, or the metrics images
 SOURCE_TREE = Path(__file__).resolve().parents[2]  # holds pyproject.toml when ray-vast runs from a git checkout
 TESTED_RAY_VERSIONS = ("2.59",)
 UBUNTU_OWNER = "099720109477"
@@ -373,6 +373,9 @@ def up(config_path, raw_config, session, ssh, *, wheel=None, vast_key, operator_
             "global": {"scrape_interval": "15s"},
             "scrape_configs": [{
                 "job_name": "ray",
+                # A worker, or anyone on the path to it, controls the answer. A target over a limit is dropped. A busy Ray
+                # node gives about 2 MB, 8000 samples and 7 labels.
+                "body_size_limit": "20MB", "sample_limit": 50000, "label_limit": 30, "follow_redirects": False,
                 "file_sd_configs": [{"files": ["/tmp/ray/prom_metrics_service_discovery.json"]}],
                 "relabel_configs": [
                     {"source_labels": ["__address__"], "target_label": "instance"},
@@ -381,11 +384,16 @@ def up(config_path, raw_config, session, ssh, *, wheel=None, vast_key, operator_
         grafana = "/tmp/ray/session_latest/metrics/grafana"
         grafana_env = {
             "GF_PATHS_CONFIG": f"{grafana}/grafana.ini", "GF_PATHS_PROVISIONING": f"{grafana}/provisioning",
-            "GF_SERVER_HTTP_ADDR": "127.0.0.1", "GF_AUTH_DISABLE_LOGIN_FORM": "true", "GF_AUTH_BASIC_ENABLED": "false",
+            "GF_SERVER_HTTP_ADDR": "127.0.0.1",
+            "GF_SERVER_DOMAIN": "127.0.0.1", "GF_SERVER_ENFORCE_DOMAIN": "true",  # against DNS rebinding by a website
+            "GF_AUTH_DISABLE_LOGIN_FORM": "true", "GF_AUTH_BASIC_ENABLED": "false",
+            # No calls to grafana.com.
             "GF_ANALYTICS_REPORTING_ENABLED": "false", "GF_ANALYTICS_CHECK_FOR_UPDATES": "false",
             "GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES": "false", "GF_PLUGINS_PREINSTALL_DISABLED": "true",  # no plugin downloads
         }
-        options = f"--network host --restart unless-stopped -v {work}/tmp-ray:/tmp/ray:ro"
+        # The memory limits protect the Ray head: series that change at each scrape add up below the scrape limits. Docker
+        # starts a killed container again.
+        options = f"--network host --restart unless-stopped --memory 1g --memory-swap 1g -v {work}/tmp-ray:/tmp/ray:ro"
         ssh.run(head_ip, f"sudo docker run -d --name ray-vast-prometheus {options} "
                          f"-v {work}/prometheus.yml:/etc/prometheus/prometheus.yml:ro {PROMETHEUS_IMAGE} "
                          "--config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/prometheus --web.listen-address=127.0.0.1:9090 "
