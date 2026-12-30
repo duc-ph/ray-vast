@@ -68,10 +68,12 @@ The ports of the head are:
 | Port | Use | Who can connect |
 |---|---|---|
 | 22 | SSH | Your IP and the worker IPs |
-| 6379 to 6383, 10002 to 10100 | Ray | The worker IPs |
+| 6379 to 6383, 10001 to 10100 | Ray | The worker IPs |
+| 44217, 44227 | Ray metrics | The worker IPs |
 | 7443, 7444 | Head server | The worker IPs |
-| 8265 | Ray dashboard | The head only. Use `ray-vast dashboard`. |
-| 3000, 9090 | Grafana and Prometheus, with `provider.metrics: true` | The head only |
+| 8265 | Ray dashboard | Programs on the head. Use `ray-vast dashboard`. |
+| 6384, 6385 | Ray agents | Programs on the head |
+| 3000, 9090 | Grafana and Prometheus, with `provider.metrics: true` | Programs on the head |
 
 ## How a worker ends
 

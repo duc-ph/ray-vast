@@ -10,7 +10,7 @@ Examples are in the package, in `ray_vast/examples/`: `gpu-24gb.yaml`, `gpu-80gb
 |---|---|---|---|
 | `cluster_name` | string | required | 1 to 40 characters: letters, digits, `_` and `-`. It starts with a letter or digit. |
 | `max_workers` | integer | the sum of `max_workers` of the worker types | Ray field. The most workers in the cluster. A worker type without `max_workers` counts as 0. |
-| `idle_timeout_minutes` | number | Ray default | Ray field. Ray removes a worker after it is idle for this time. |
+| `idle_timeout_minutes` | number | none | Ray field. Ray removes a worker after it is idle for this time. Without this field, idle workers stay and cost money until `ray-vast down`. |
 | `head_node_type` | string | required | The name of the head entry in `available_node_types`. |
 | `available_node_types` | mapping | required | The head type and the worker node types. |
 

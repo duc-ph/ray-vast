@@ -4,7 +4,7 @@ Replicas, GPU replicas, `DeploymentHandle` calls and HTTP work on one worker and
 
 ## Run it
 
-Deploy the app with a job. The script calls `serve.run(app, route_prefix="/")`. The app stays up after the job ends.
+Deploy the app with a job. The script calls `serve.run(app, route_prefix="/")`. The app stays up after the job ends, so its workers cost money until you run `ray-vast down`.
 
 ```bash
 ray job submit --working-dir job -- python serve_app.py
@@ -24,14 +24,14 @@ curl http://127.0.0.1:18000/
 You need these settings only if your replicas ask for less than 1 CPU, or if you want more than *N* replicas on one worker. With too many replicas, `serve.run` hangs.
 
 `CPU` is the `CPU` of the node type in your cluster YAML. *N* is [the number of processes at once](many-tasks.md#the-number-of-processes-at-once) of the worker.
-The values are an example for *N* = 10 and `CPU` = 24. Use the values of your workers.
+The values are an example for *N* = 10 and `CPU` = 8. Use the values of your workers.
 
 ```python
 from ray import serve
 
 @serve.deployment(
     num_replicas=10,                        # at most N for each worker
-    ray_actor_options={"num_cpus": 2.4},    # CPU / N
+    ray_actor_options={"num_cpus": 0.8},    # CPU / N
 )
 class Model:
     def __call__(self, request):
@@ -40,9 +40,9 @@ class Model:
 serve.run(Model.bind(), route_prefix="/")
 ```
 
-| Setting | Value (*N* = 10, `CPU` = 24) | Formula |
+| Setting | Value (*N* = 10, `CPU` = 8) | Formula |
 |---|---|---|
-| `ray_actor_options={"num_cpus": ...}` | 2.4 | `CPU` / *N* |
+| `ray_actor_options={"num_cpus": ...}` | 0.8 | `CPU` / *N* |
 | `num_replicas` (or `max_replicas` of `autoscaling_config`) | 10 for each worker | *N* × workers |
 
 If a job hangs or an actor does not start, read [A job hangs or an actor does not start](../how-to/troubleshoot.md#a-job-hangs-or-an-actor-does-not-start).

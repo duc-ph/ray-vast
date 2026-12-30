@@ -1,7 +1,7 @@
 # Ray Core
 
 Tasks, actors, actor restarts, placement groups and objects work on one worker and across workers.
-Large objects move between workers over the public internet, at about 3 to 30 MB/s.
+Large objects move over [the public internet](../reference/limits.md#traffic-goes-over-the-public-internet).
 
 ## When you need the settings
 
@@ -12,16 +12,16 @@ Large objects move between workers over the public internet, at about 3 to 30 MB
 ## Settings
 
 `CPU` is the `CPU` of the node type in your cluster YAML. *N* is [the number of processes at once](many-tasks.md#the-number-of-processes-at-once) of the worker.
-The values are an example for *N* = 10 and `CPU` = 24. Use the values of your workers.
+The values are an example for *N* = 10 and `CPU` = 8. Use the values of your workers.
 
 ```python
 import ray
 
-@ray.remote(num_cpus=2.4)          # CPU / N
+@ray.remote(num_cpus=0.8)          # CPU / N
 def child(i):
     ...
 
-@ray.remote(num_cpus=2.4)          # CPU / N
+@ray.remote(num_cpus=0.8)          # CPU / N
 class Runner:
     def work(self, i):
         return ray.get(child.remote(i))   # the actor waits for a task: 2 processes
@@ -29,9 +29,9 @@ class Runner:
 pool = [Runner.remote() for _ in range(5)]   # N // 2, because each call also needs a task
 ```
 
-| Setting | Value (*N* = 10, `CPU` = 24) | Formula |
+| Setting | Value (*N* = 10, `CPU` = 8) | Formula |
 |---|---|---|
-| `num_cpus` of each task and actor | 2.4 | `CPU` / *N* |
+| `num_cpus` of each task and actor | 0.8 | `CPU` / *N* |
 | Actors that wait for a task | 5 | *N* // 2 |
 
 You can get `CPU` in your driver. This needs at least one worker, because the head has `CPU: 0`:

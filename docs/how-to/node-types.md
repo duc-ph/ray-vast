@@ -37,7 +37,6 @@ A host that fails costs a retry, and the worker arrives later. The two fields al
 
 - `GPU` is exact. The offer must have exactly this many GPUs.
 - `CPU` is the number of Ray CPUs of each worker, and the minimum of effective cores of the offer. A host with more cores gives no more Ray CPUs. To use more cores, declare a larger `CPU`.
-- vast gives a container 0.96 × the effective cores of the offer. For example, an offer with 8 effective cores gives 7.68 cores. Ray still gets 8 CPUs.
 - A worker runs at most 54 processes at once. If `CPU` is above 54, use `num_cpus` above 1 for your tasks and actors. Read [Many tasks or actors](../libraries/many-tasks.md).
 
 To make one node type for each CPU size, give each one a range, for example `cpu_cores_effective: {gte: 8, lt: 16}` with `CPU: 8`, and `{gte: 16, lt: 32}` with `CPU: 16`.
@@ -73,8 +72,9 @@ Push it to a registry, for example Docker Hub or AWS ECR. Set `provider.image` t
 An image with another base must have:
 
 - Ray 2.59, the only tested version;
-- `sh` and `pip`;
-- a Python that can `import ray`: `python3` or `python` on `$PATH`, `/home/ray/anaconda3/bin/python`, `/opt/conda/bin/python`, `/usr/local/bin/python3` or `/usr/bin/python3`;
+- `sh`;
+- for the head: `python`, `pip` and `ray` on `$PATH`;
+- for the workers: a Python that can `import ray`, as `python3` or `python` on `$PATH`, `/home/ray/anaconda3/bin/python`, `/opt/conda/bin/python`, `/usr/local/bin/python3` or `/usr/bin/python3`;
 - no `ENTRYPOINT`, or an `ENTRYPOINT` that ends with `exec "$@"`, so that it runs the container command.
 
 It does not need sshd.

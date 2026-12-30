@@ -122,7 +122,7 @@ Hosts with more cores have a higher limit. To rent them, raise `cpu_cores_effect
 The cause is probably the GPU-to-GPU link of the host.
 
 1. Set `NCCL_P2P_DISABLE=1` in the `runtime_env` `env_vars` of the job, and run the job again. This is slower, but it does not use the GPU-to-GPU link.
-2. Or run the job on another host. End the worker, and the autoscaler rents a new one.
+2. Or run the job on another host. Read [Avoid a host](#avoid-a-host).
 
 ## A multi-GPU job fails with `peer access is not supported between these two devices`
 
@@ -135,7 +135,13 @@ Cuda failure 217 'peer access is not supported between these two devices'
 `NCCL_P2P_DISABLE=1` does not help here.
 
 1. Set `NCCL_CUMEM_HOST_ENABLE=0` in the `runtime_env` `env_vars` of the job, and run the job again.
-2. Or run the job on another host. End the worker, and the autoscaler rents a new one.
+2. Or run the job on another host. Read [Avoid a host](#avoid-a-host).
+
+## Avoid a host
+
+1. Find the line `enrolled instance <id> (machine <id>, ip <ip>)` of the worker in `monitor.log`. It has the instance ID and the machine ID.
+2. Run `vastai destroy instance <instance id>`. The autoscaler rents a new worker when the job needs one. It can be on the same host.
+3. To exclude the host, add `machine_id: {notin: [<machine id>]}` to the offer query. Then run `ray-vast down` and `ray-vast up`.
 
 ## `ray job submit` fails with an authentication error
 
@@ -170,5 +176,7 @@ After a failed `up`, run `ray-vast down cluster.yaml`. Then correct the cause an
 | `the image check printed no single RAYVAST_IMAGE_INFO ... line` | The image has no Python with `ray`, or its `ENTRYPOINT` does not run the command. Read [Your own image](node-types.md#your-own-image). |
 
 ## The head stopped
+
+`attach` and `dashboard` fail with `no running head for cluster <name>`, or the dashboard and `ray status` do not answer.
 
 Run `ray-vast down`, because the head and some workers can still cost money. Then run `ray-vast up`. Read [When the head dies](../explanation/architecture.md#when-the-head-dies).

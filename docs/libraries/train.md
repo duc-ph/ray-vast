@@ -11,7 +11,7 @@ PyTorch training works on one worker, with one or more GPUs (NCCL).
 Always set the storage and the placement. You need the `CPU` value only if you set it below 1, or if `num_workers` is more than *N*.
 
 `CPU` is the `CPU` of the node type in your cluster YAML. *N* is [the number of processes at once](many-tasks.md#the-number-of-processes-at-once) of the worker.
-The values are an example for *N* = 10 and `CPU` = 24. Use the values of your workers.
+The values are an example for *N* = 10 and `CPU` = 8. Use the values of your workers.
 
 ```python
 import torch
@@ -27,7 +27,7 @@ trainer = TorchTrainer(
     scaling_config=ScalingConfig(
         num_workers=2,                  # at most N // 2 = 5; for GPUs, the GPUs of one worker
         use_gpu=True,
-        resources_per_worker={"CPU": 2.4, "GPU": 1},   # CPU / N
+        resources_per_worker={"CPU": 0.8, "GPU": 1},   # CPU / N
         placement_strategy="STRICT_PACK",   # all Train worker processes on one worker
     ),
     run_config=RunConfig(storage_path="s3://my-bucket/experiments"),
@@ -35,9 +35,9 @@ trainer = TorchTrainer(
 trainer.fit()
 ```
 
-| Setting | Value (*N* = 10, `CPU` = 24) | Formula |
+| Setting | Value (*N* = 10, `CPU` = 8) | Formula |
 |---|---|---|
-| `resources_per_worker` (`CPU`) | 2.4 | `CPU` / *N* |
+| `resources_per_worker` (`CPU`) | 0.8 | `CPU` / *N* |
 | `ScalingConfig(num_workers=...)` | 2 | *N* // 2 or fewer, and at most the GPUs of one worker |
 | `placement_strategy` | `"STRICT_PACK"` | All Train worker processes on one worker |
 | `DataLoader(num_workers=...)` | 2 | 2 or fewer. These processes count against the [process limit](many-tasks.md#threads). |

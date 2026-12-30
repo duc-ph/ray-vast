@@ -30,7 +30,7 @@ A malicious host can:
 - read the cluster token, the node key, the vast key of its own instance, and any credential that your jobs send to the worker;
 - read the registry login of a private image, and the image;
 - read and change your data and your results on that worker;
-- join the cluster as a valid node and run code on other nodes, also on the head.
+- join the cluster as a valid node and run code on other nodes, also on the head. There it can read your full vast API key.
 
 ray-vast cannot stop this. Do not send a secret to a cluster if you cannot afford to lose the secret.
 Use credentials with minimal rights for your jobs.
@@ -58,7 +58,7 @@ If you think that the key leaked, replace it in the vast console.
 ### Worker IPs can reach every TCP port of the head
 
 The security groups let each worker IP connect to all TCP ports of the head, also SSH. Other renters on the same host use the same IP.
-The SSH key, TLS and the token protect these ports.
+The SSH key, TLS and the token protect these ports, but not the Ray metrics ports (6382, 44217, 44227). They have no authentication.
 
 ### Worker ports are open to the internet
 

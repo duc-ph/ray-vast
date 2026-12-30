@@ -194,9 +194,9 @@ def test_core_functions_and_the_core_snippet(record, libraries, env, where):
         record.check(claim, word == "PASS", data)
     share = round(cpu / n, 3)
     code = (snippet("core.md", 1, [], record, "cpus") +
-            snippet("core.md", 0, [("@ray.remote(num_cpus=2.4)          # CPU / N\ndef child",
+            snippet("core.md", 0, [("@ray.remote(num_cpus=0.8)          # CPU / N\ndef child",
                                     f"@ray.remote(num_cpus={share})          # CPU / N\ndef child"),
-                                   ("@ray.remote(num_cpus=2.4)          # CPU / N\nclass Runner",
+                                   ("@ray.remote(num_cpus=0.8)          # CPU / N\nclass Runner",
                                     f"@ray.remote(num_cpus={share})          # CPU / N\nclass Runner"),
                                    ("range(5)", f"range({n // 2})")], record, "core"))
     w = libraries.window()
@@ -237,7 +237,7 @@ def test_data_defaults_without_a_shuffle(record, libraries, env, where):
 def test_tune_snippet_with_s3(record, libraries, env, s3, where):
     rows, n, cpu = gpu_workers(libraries, env, record)
     share = round(cpu / n, 3)
-    code = snippet("tune.md", 0, [('{"cpu": 2.4}', f'{{"cpu": {share}}}'), ("max_concurrent_trials=5", f"max_concurrent_trials={n // 2}"),
+    code = snippet("tune.md", 0, [('{"cpu": 0.8}', f'{{"cpu": {share}}}'), ("max_concurrent_trials=5", f"max_concurrent_trials={n // 2}"),
                                   ('"s3://my-bucket/experiments"', f'"s3://{s3.bucket}/tune/experiments"')], record, "tune")
     w = libraries.window()
     job = snippet_job(libraries, env, record, "tune", code, "tune_snippet", timeout=2400, s3=s3)
@@ -275,7 +275,7 @@ def test_tune_snippet_with_s3(record, libraries, env, s3, where):
 def test_serve_snippet_http_and_autoscaling(record, libraries, env, where):
     rows, n, cpu = gpu_workers(libraries, env, record)
     share, replicas = round(cpu / n, 3), n * len(rows)
-    code = snippet("serve.md", 0, [("num_replicas=10,", f"num_replicas={replicas},"), ('{"num_cpus": 2.4}', f'{{"num_cpus": {share}}}')],
+    code = snippet("serve.md", 0, [("num_replicas=10,", f"num_replicas={replicas},"), ('{"num_cpus": 0.8}', f'{{"num_cpus": {share}}}')],
                    record, "serve")
     w = libraries.window()
     job = snippet_job(libraries, env, record, "serve", code, "serve_snippet", timeout=1500)
@@ -339,7 +339,7 @@ def test_rllib_env_runners_and_learners(record, libraries, env, where):
     if where == "gpu":
         rows, n, cpu = gpu_workers(libraries, env, record)
         share = round(cpu / n, 3)
-        code = snippet("rllib.md", 0, [("num_cpus_per_env_runner=2.4", f"num_cpus_per_env_runner={share}")], record, "rllib_runners")
+        code = snippet("rllib.md", 0, [("num_cpus_per_env_runner=0.8", f"num_cpus_per_env_runner={share}")], record, "rllib_runners")
         w = libraries.window()
         job = snippet_job(libraries, env, record, "rllib_runners", code, "rllib_runners", runtime_env=TORCH_ENV, timeout=2700)
         record.data("rllib_runners", job.data)
@@ -351,7 +351,7 @@ def test_rllib_env_runners_and_learners(record, libraries, env, where):
     n, cpu = n_and_cpu(libraries, rows)
     share = round(cpu / n, 3)
     record.data("num_cpus_per_learner", share)
-    code = snippet("rllib.md", 1, [("num_cpus_per_learner=2.4", f"num_cpus_per_learner={share}"),
+    code = snippet("rllib.md", 1, [("num_cpus_per_learner=0.8", f"num_cpus_per_learner={share}"),
                                    ("tune.Tuner(config.algo_class", "grid = tune.Tuner(config.algo_class")], record, "rllib_learners")
     job = snippet_job(libraries, env, record, "rllib_learners", code, "rllib_learners", runtime_env=TORCH_ENV, timeout=2700)
     record.data("rllib_learners", job.data)
@@ -363,7 +363,7 @@ def test_train_snippet_with_2_gpus_and_s3(record, libraries, env, s3, where):
     rows = [one_worker(libraries, env, record)]
     n, cpu = n_and_cpu(libraries, rows)
     share = round(cpu / n, 3)
-    code = snippet("train.md", 0, [('{"CPU": 2.4, "GPU": 1}', f'{{"CPU": {share}, "GPU": 1}}'),
+    code = snippet("train.md", 0, [('{"CPU": 0.8, "GPU": 1}', f'{{"CPU": {share}, "GPU": 1}}'),
                                    ('"s3://my-bucket/experiments"', f'"s3://{s3.bucket}/train/experiments"'),
                                    ("    ...\n", "    train_body(loader)\n")], record, "train")
     w = libraries.window()

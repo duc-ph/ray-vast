@@ -15,6 +15,8 @@ You can run it again with no risk.
 
 `down` lists what is left and exits with code 1. Often AWS or vast is only slow to delete a resource. Run `down` again.
 
+If `down` could not terminate the head, it says that nothing was cleaned up. The head and the vast instances can still run and cost money. Correct the AWS error and run `down` again.
+
 Two lines can follow the list:
 
 - `vast cleanup failed`: vast instances are left, or `down` could not check them. `HTTP 401` means that the vast key is wrong. Correct [the key](../reference/cli.md#environment-variables-and-env).

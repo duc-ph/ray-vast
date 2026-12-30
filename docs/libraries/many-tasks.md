@@ -43,7 +43,7 @@ When there are too many processes, tasks wait. An actor can hang or fail, and a 
 ## The general fix
 
 Give each process a part of the CPUs of the worker: `num_cpus` = `CPU` / *N*. `CPU` is the `CPU` of the node type in your cluster YAML.
-Then Ray puts at most *N* of them on one worker. For example, with `CPU: 24` and *N* = 10, use `num_cpus=2.4`.
+Then Ray puts at most *N* of them on one worker. For example, with `CPU: 8` and *N* = 10, use `num_cpus=0.8`.
 
 The library pages give the settings for each library: [Ray Core](core.md#settings), [Ray Data](data.md#settings), [Ray Train](train.md#settings), [Ray Tune](tune.md#settings), [Ray Serve](serve.md#settings), [RLlib](rllib.md#settings).
 
