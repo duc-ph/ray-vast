@@ -551,6 +551,13 @@ def run(args):
             if args.command == "attach":
                 return ssh.interactive(ip, "-t")
             return dashboard(ssh, ip, state_dir, cluster)
+    except botocore.exceptions.ProfileNotFound as e:  # user errors: one line, no traceback
+        print(f"ray-vast {args.command}: the AWS profile {e.kwargs.get('profile')!r} (AWS_PROFILE) does not exist", file=sys.stderr)
+        return 1
+    except botocore.exceptions.NoCredentialsError:
+        print(f"ray-vast {args.command}: no AWS credentials. Put AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in .env",
+              file=sys.stderr)
+        return 1
     except (botocore.exceptions.ClientError, botocore.exceptions.BotoCoreError) as e:
         if isinstance(e, botocore.exceptions.BotoCoreError):  # no answer from AWS, or a wait that ended too late
             code, message = "", f"ray-vast {args.command}: AWS error: {e}"
@@ -562,13 +569,6 @@ def run(args):
         if args.command == "up":
             message += f"\nRun `ray-vast down {args.cluster_yaml}` to remove what was created."
         print(message, file=sys.stderr)
-        return 1
-    except botocore.exceptions.ProfileNotFound as e:  # user errors: one line, no traceback
-        print(f"ray-vast {args.command}: the AWS profile {e.kwargs.get('profile')!r} (AWS_PROFILE) does not exist", file=sys.stderr)
-        return 1
-    except botocore.exceptions.NoCredentialsError:
-        print(f"ray-vast {args.command}: no AWS credentials. Put AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in .env",
-              file=sys.stderr)
         return 1
     except subprocess.TimeoutExpired as e:
         print(f"ray-vast {args.command}: timed out after {e.timeout} s: {shlex.join(map(str, e.cmd))}", file=sys.stderr)
