@@ -14,6 +14,7 @@ from liverun import wait_until
 HEAD_PORTS = (6382, 44217, 44227)  # the metrics of the node, the autoscaler and the dashboard
 DASHBOARDS = {f"{name} Dashboard" for name in ("Default", "Data", "Data LLM", "Serve", "Serve Deployment", "Serve LLM", "Serve LLM SGLang", "Train")}
 GRAFANA = "http://127.0.0.1:3000"
+TARGET_LIMIT_S = 90  # from a new node to its first scrape; far below 5 min, the default refresh of the target list
 
 
 def test_prometheus_and_grafana_show_the_metrics_of_a_worker(record, new_cluster, tmp_path):
@@ -47,7 +48,7 @@ def test_prometheus_and_grafana_show_the_metrics_of_a_worker(record, new_cluster
         cluster.up()
         record.check("up says when the charts show", "charts:    in the dashboard, about a minute from now" in cluster.up_output["stdout"])
         head = {f"{cluster.head_ip}:{port}" for port in HEAD_PORTS}
-        found = wait_until(targets, 300, done=lambda t: set(t) == head and set(t.values()) == {"up"})
+        found = wait_until(targets, TARGET_LIMIT_S, done=lambda t: set(t) == head and set(t.values()) == {"up"})
         record.check("Prometheus sees every head target as up, and no other target", found.ok, found.seen or found.error)
 
         titles = wait_until(lambda: {d["title"] for d in json.loads(on_head(f"{GRAFANA}/api/search?type=dash-db"))}, 300,
@@ -85,7 +86,7 @@ def test_prometheus_and_grafana_show_the_metrics_of_a_worker(record, new_cluster
         record.require("one worker joined", joined.ok, joined.seen or joined.error)
         [worker_ip] = joined.seen
         of_worker = lambda t: {instance: health for instance, health in t.items() if instance.startswith(f"{worker_ip}:")}
-        found = wait_until(targets, 300, done=lambda t: set(of_worker(t).values()) == {"up"})
+        found = wait_until(targets, TARGET_LIMIT_S, done=lambda t: set(of_worker(t).values()) == {"up"})
         record.check("Prometheus sees the worker target as up", found.ok, found.seen or found.error)
 
         [source] = json.loads(on_head(f"{GRAFANA}/api/datasources"))
