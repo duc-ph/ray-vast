@@ -296,7 +296,8 @@ class VastNodeProvider(NodeProvider):
                     reason[:300])
         try:
             self._vast.destroy_instance(instance_id)
-        except Exception as e:  # noqa: BLE001 - a VastError text is redacted; any other text may hold a secret, so log only its type
+        except Exception as e:  # noqa: BLE001 - the orphan sweep retries
+            # A VastError text is redacted. Any other text may hold a secret, so log only its type.
             log.error("destroy of instance %s failed (the orphan sweep retries): %s", instance_id,
                       e if isinstance(e, VastError) else type(e).__name__)
         if remaining == 0:

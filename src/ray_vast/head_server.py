@@ -233,8 +233,8 @@ class HeadServer:
             if not hairpin:
                 state.no_hairpin_ips.add(cand.public_ip)
             if state.no_hairpin_ip_has_worker(cand.public_ip):
-                hairpin_refusal = (f"no hairpin NAT on public IP {cand.public_ip}, and a worker is already on it: workers on one IP "
-                                   "could not reach each other")
+                hairpin_refusal = (f"no hairpin NAT on public IP {cand.public_ip}, and a worker is already on it: "
+                                   "workers on one IP could not reach each other")
             else:
                 wanted = state.slots.get(cand.slot_id)
                 if wanted is not None and wanted.instance_id is None:

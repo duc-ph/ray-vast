@@ -49,7 +49,7 @@ line-length = 120
 src = ["src", "tests", "tests/live", "tests/live/jobs"]
 
 [tool.ruff.lint.per-file-ignores]
-# A job reports every failure in its JOB_RESULT line, so it catches every Exception.
+# A job catches every Exception, to report it or to go on with the next check.
 "tests/live/jobs/*" = ["BLE001"]
-# The doc snippet that it runs with exec() defines these names.
+# The doc snippet that this script runs with exec() defines these names.
 "tests/live/jobs/snippet_runner.py" = ["F821"]

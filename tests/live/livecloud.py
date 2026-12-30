@@ -14,7 +14,7 @@ The cluster interface (cluster.Cluster, cluster.ReleaseCluster, libraries_setup.
   it: Run.record);
 - `secrets`: its secret values now (the cluster token, the join tokens), for the scans;
 - `poller` (livepoller.Poller: `start()`, `stop()`) and `timeline`: its vast samples."""
-from cluster import (  # noqa: F401
+from cluster import (  # noqa: F401 - conftest.py uses this module as one interface to the cloud
     Cluster,
     ReleaseCluster,
     aws_account_leftovers,

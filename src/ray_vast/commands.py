@@ -103,7 +103,8 @@ class Ssh:
         return done.stdout
 
     def copy(self, ip, local, remote):
-        done = subprocess.run(["scp", *self._options, str(local), f"{SSH_USER}@{ip}:{remote}"], capture_output=True, text=True, timeout=300, check=False)
+        done = subprocess.run(["scp", *self._options, str(local), f"{SSH_USER}@{ip}:{remote}"], capture_output=True,
+                              text=True, timeout=300, check=False)
         if done.returncode != 0:
             raise SshError(f"scp to {ip}: exit {done.returncode}\n{done.stderr[-600:]}")
 
