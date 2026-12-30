@@ -14,7 +14,7 @@ Run all commands in this file from the repository root.
 
 GitHub Actions runs these checks on each pull request and on each push to `main` (`.github/workflows/tests.yml`):
 
-- The fast tests on Python 3.10, 3.11, 3.12 and 3.13 with the newest Ray, and on Python 3.11 with Ray 2.59.
+- The fast tests on Python 3.10, 3.11, 3.12 and 3.13 with the newest Ray for that Python version, and on Python 3.11 with Ray 2.59.
 - The slow worker tests on one Python version: `pytest -m "not live" tests/test_worker_bootstrap.py`. They need no Docker.
 - Ruff.
 
@@ -86,12 +86,12 @@ The release check (`tests/live/test_release.py`) runs the getting-started tutori
 
 A maintainer does these steps for each release, from a machine with Docker and the AWS and vast.ai credentials:
 
-1. Run the slow tests.
-2. Run the live tests.
+1. Run the slow tests: `pytest -m slow -n 8`.
+2. Run the live tests: `pytest -m live tests/live -n 10`, and `pytest -m live tests --ignore tests/live`.
 3. Upload the release to PyPI.
 4. Run the release check: `RAYVAST_LIVE_RELEASE=<version> pytest -m live tests/live/test_release.py`.
 
-GitHub Actions does not run these steps.
+Do steps 1 to 3 on the same commit. GitHub Actions does not run these steps.
 
 ### Rules for slow tests
 
