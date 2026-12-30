@@ -7,6 +7,7 @@ on:
       - "docs/**"
       - "mkdocs.yml"
       - "CHANGELOG.md"
+      - "pyproject.toml"  # the mkdocs-material pin
       - ".github/workflows/docs.yml"
   workflow_dispatch:
 
@@ -27,7 +28,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: pip install mkdocs-material==9.7.7
+      - run: pip install -e '.[test]'  # the mkdocs-material version is pinned in the test extra
       - run: mkdocs build --strict -d site
       - uses: actions/upload-pages-artifact@v3
         with:

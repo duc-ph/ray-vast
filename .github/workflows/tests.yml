@@ -55,3 +55,21 @@ jobs:
           python-version: "3.12"
       - run: pip install -e '.[test]'  # the ruff version is pinned in the test extra
       - run: ruff check .
+
+  docs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -e '.[test]'  # the mkdocs-material version is pinned in the test extra
+      - run: mkdocs build --strict -d "$RUNNER_TEMP/site"
+
+  text:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 scripts/dev lint-text
