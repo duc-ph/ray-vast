@@ -1,0 +1,57 @@
+name: tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its older run. Each run on main has its own group, so none is cancelled.
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  fast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        ray: ["ray[default]"]  # the newest version that pip finds
+        include:
+          - python-version: "3.11"
+            ray: "ray[default]==2.59.*"  # the version in TESTED_RAY_VERSIONS (src/ray_vast/commands.py)
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: pip install -e '.[test]' '${{ matrix.ray }}'
+      - run: pytest -n auto
+
+  # The slow worker tests need no Docker. They measure time, so they run one at a time.
+  slow-worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -e '.[test]'
+      - run: pytest -m "not live" tests/test_worker_bootstrap.py
+
+  ruff:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install -e '.[test]'  # the ruff version is pinned in the test extra
+      - run: ruff check .
