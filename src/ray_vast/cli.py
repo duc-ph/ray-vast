@@ -4,7 +4,7 @@ import sys
 
 
 def main(argv=None):
-    # `.env` in the current directory sets the variables that are not set yet: the AWS keys and VAST_API_KEY.
+    # `.env` in the current directory sets the variables that are not set yet: the AWS keys, VAST_API_KEY and the login of a private image.
     if os.path.isfile(".env"):
         with open(".env") as f:
             for line in f:

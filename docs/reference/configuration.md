@@ -31,6 +31,7 @@ ray-vast does not use the Ray fields `file_mounts`, `setup_commands`, `initializ
 | Field | Type | Default | Meaning |
 |---|---|---|---|
 | `image` | string | required | Docker image for the head and the workers. Read [Use GPU images](../how-to/node-types.md#use-gpu-images). |
+| `image_login_env` | string | not set | For a private image only: the name of the variable that holds the registry login. `up` reads the variable from the environment, then from `.env` in the current directory. Its value has the form `-u <user> -p <token> <registry>`. Without a registry, the login is for Docker Hub. Do not put the login itself in the YAML. Read [Use a private image](../how-to/node-types.md#use-a-private-image). |
 | `max_dollars_per_hour` | number above 0 | required | Limit for the sum of `dph_total` over all workers and candidates. The provider does not rent above it. A missing value is an error, not "no limit". |
 | `candidate_factor` | integer | `2` | The provider rents up to this many candidates for each slot. It destroys the extra candidates when the slots are full. |
 

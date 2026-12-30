@@ -82,6 +82,8 @@ To debug, add `--keep-cluster`. The run keeps its clusters (it prints a `KEPT CL
 
 The release check (`tests/live/test_release.py`) runs the getting-started tutorial with ray-vast from PyPI. It runs only when you set `RAYVAST_LIVE_RELEASE=<version>`.
 
+The private image test (`tests/live/test_private_image_on_vast.py`) runs only when you set `RAYVAST_LIVE_PRIVATE_IMAGE=<image>` and `RAYVAST_LIVE_IMAGE_LOGIN="-u <user> -p <token> <registry>"`.
+
 ### Before a release
 
 A maintainer does these steps for each release, from a machine with Docker and the AWS and vast.ai credentials:

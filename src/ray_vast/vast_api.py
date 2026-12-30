@@ -33,7 +33,7 @@ def redact(text, secrets):
         return re.sub(r"\\+u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), s).replace("\\", "")
 
     if any(start in plain(text) for start in (plain(s)[:8] for s in secrets) if start):
-        return "<hidden: the answer of vast holds a secret>"
+        return "<hidden: the text holds a secret>"
     return text
 
 

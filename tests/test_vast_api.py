@@ -337,7 +337,7 @@ def test_create_instance_sends_the_image_login(client):
     assert "image_login" not in without_login
 
 
-HIDDEN = "<hidden: the answer of vast holds a secret>"
+HIDDEN = "<hidden: the text holds a secret>"
 
 
 @responses.activate
