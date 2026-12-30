@@ -62,19 +62,23 @@ ray-vast up cluster.yaml
 Output:
 
 ```text
-installing ray-vast==<version> from PyPI
+the head image will install ray-vast==<version> from PyPI
 head instance <instance id> starting
 head IP <head ip>
+waiting for the head to boot
+pulling <provider.image> and building the head image (a large image can take many minutes; the limit is 30 minutes)
+starting Ray on the head
 cluster <cluster_name> is up. Head IP <head ip>.
   dashboard: ray-vast dashboard cluster.yaml   (then open http://127.0.0.1:8265)
   shell:     ray-vast attach cluster.yaml
 ```
 
+`up` prints a line before each long step: the boot of the head, the pull and build of the head image, and the start of Ray. The pull and the build of the head image have a limit of 30 minutes.
+
 `up` adds lines that start with `warning:` when they apply. They come in this order:
 
-1. After the `installing` line: the warnings of the YAML checks (`CPU` above 54).
-2. After the `head IP` line: an untested Ray version in the image.
-3. Just before the `cluster ... is up` line: a CA that expires within 14 days.
+1. After the `the head image will install` line: the warnings of the YAML checks (`CPU` above 54).
+2. After the `pulling` line: an untested Ray version in the image.
 
 Rules:
 
@@ -89,9 +93,9 @@ Rules:
 
 | Source | When | Output line |
 |---|---|---|
-| A wheel file | You pass `--wheel FILE`. | `installing ray-vast from the wheel FILE` |
-| The source tree | `ray-vast` runs from a git clone (an editable install). `up` builds the wheel with `python -m build`. This needs the `build` package (in the `test` extra). | `installing ray-vast from a wheel built from the source tree <path>` |
-| PyPI | All other cases: the normal `pip install ray-vast`. | `installing ray-vast==<version> from PyPI` |
+| A wheel file | You pass `--wheel FILE`. | `the head image will install ray-vast from the wheel FILE` |
+| The source tree | `ray-vast` runs from a git clone (an editable install). `up` builds the wheel with `python -m build`. This needs the `build` package (in the `test` extra). | `the head image will install ray-vast from a wheel built from the source tree <path>` |
+| PyPI | All other cases: the normal `pip install ray-vast`. | `the head image will install ray-vast==<version> from PyPI` |
 
 - `<version>` is the version of the `ray-vast` package on your laptop. So the head runs the same version as the CLI.
 - If the image build fails, `up` stops with `the head image build failed while installing ray-vast==<version> from PyPI; see the build output below`. The end of the build output follows. The head exists then. Run `ray-vast down`.
@@ -156,7 +160,7 @@ ray-vast dashboard cluster.yaml
 ```
 
 1. It copies the cluster token to `~/.ray-vast/<cluster_name>/token` (mode 600).
-2. It prints the `export` line for the Ray CLI.
+2. It prints the `export` line for the Ray CLI, and the command that shows the token. The browser asks for this token. `dashboard` does not print the token.
 3. It opens an SSH tunnel from port 8265 on your laptop to port 8265 on the head. Ctrl-C closes it. Then the command prints `tunnel closed` and exits with code 0.
 
 Output:
@@ -165,6 +169,7 @@ Output:
 for `ray job submit` set:
   export RAY_AUTH_MODE=token RAY_AUTH_TOKEN_PATH=/home/you/.ray-vast/<cluster_name>/token
 dashboard at http://127.0.0.1:8265 (Ctrl-C to close the tunnel); use --address http://127.0.0.1:8265
+the browser asks for a token; get it with: cat /home/you/.ray-vast/<cluster_name>/token
 ```
 
 ## State files

@@ -306,8 +306,9 @@ def test_head_only_life_cycle(record, aws_only):
     record.evidence("up.txt", up["stdout"] + up["stderr"])
     record.data("up_s", up["wall_s"])
     lines = up["stdout"].splitlines()
-    record.check("up: first line names the source", lines[0].startswith("installing ray-vast from a wheel built from the source tree"), lines[0])
-    for pattern in (r"^head instance i-\w+ starting$", r"^head IP [\d.]+$", rf"^cluster {aws_only.name} is up\. Head IP [\d.]+\.$",
+    record.check("up: first line names the source", lines[0].startswith("the head image will install ray-vast from a wheel built from the source tree"), lines[0])
+    for pattern in (r"^head instance i-\w+ starting$", r"^head IP [\d.]+$", r"^waiting for the head to boot$",
+                    r"^pulling \S+ and building the head image \(", r"^starting Ray on the head$", rf"^cluster {aws_only.name} is up\. Head IP [\d.]+\.$",
                     r"^  dashboard: ray-vast dashboard \S+   \(then open http://127\.0\.0\.1:8265\)$", r"^  shell:     ray-vast attach \S+$"):
         record.check(f"up output line {pattern}", any(re.match(pattern, line) for line in lines), "")
     state = aws_only.state
@@ -353,11 +354,12 @@ def test_head_only_life_cycle(record, aws_only):
     proc = subprocess.Popen([str(BIN / "ray-vast"), "dashboard", str(aws_only.yaml)], env=aws_only.env, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, start_new_session=True)
     try:
-        first = [proc.stdout.readline() for _ in range(3)]  # line-buffered: the lines arrive while the tunnel runs
+        first = [proc.stdout.readline() for _ in range(4)]  # line-buffered: the lines arrive while the tunnel runs
         ok = wait_port(8265, 60)
         token_file = aws_only.state_dir / aws_only.name / "token"
         env_line = f"  export RAY_AUTH_MODE=token RAY_AUTH_TOKEN_PATH={token_file}\n"
         record.check("dashboard prints the export line before the tunnel ends", env_line in first, first)
+        record.check("dashboard says how to get the token", f"the browser asks for a token; get it with: cat {token_file}\n" in first, first)
         record.check("the tunnel opens 8265", ok, "")
         record.check("token file mode 600", oct(token_file.stat().st_mode & 0o777) == "0o600", oct(token_file.stat().st_mode & 0o777))
         os.killpg(proc.pid, signal.SIGINT)  # Ctrl-C in a terminal goes to the whole process group (ray-vast and its ssh)

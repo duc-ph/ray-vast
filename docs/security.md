@@ -168,7 +168,7 @@ vast puts the SSH keys of your account into `/root/.ssh/authorized_keys` of ever
 ### No automatic certificate renewal
 
 Certificates are valid for 365 days. Plan a `down` and an `up` before the CA expires.
-`up` and the head log warn 14 days before the CA expires. Read [Limits](reference/limits.md#certificates-do-not-renew).
+Read [Limits](reference/limits.md#certificates-do-not-renew).
 
 ## Reporting a problem
 
