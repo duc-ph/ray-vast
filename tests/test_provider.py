@@ -447,6 +447,26 @@ def test_failed_list_changes_nothing(env):
     assert instance_ids(env) == []
 
 
+def test_a_vast_outage_longer_than_the_missing_grace_ends_no_worker_and_no_candidate(env):
+    env.vast.offers = [offer(1, 11), offer(2, 12)]
+    p = env.make(candidate_factor=1)
+    create(p), create(p)
+    env.vast.run(101, "198.51.100.55")
+    p.reconcile_once()
+    enroll(p, 101)  # 101 is a worker, 102 stays a pending candidate
+    worker = p.state.candidates[101]
+    env.vast.fail_list = True
+    before = len(env.vast.calls)
+    for _ in range(4):  # 2 min; an instance missing from good listings ends after 60 s
+        env.clock.now += 30
+        worker.last_heartbeat = env.clock()
+        p.reconcile_once()
+    assert env.vast.calls[before:] == ["list_instances"] * 4  # no destroy call
+    env.vast.fail_list = False
+    p.reconcile_once()
+    assert instance_ids(env) == [101, 102] and set(p.state.candidates) == {101, 102}
+
+
 def test_failed_destroy_is_retried_by_the_next_pass(env):
     env.vast.offers = [offer(1, 11)]
     p = env.make(candidate_factor=1)
@@ -516,6 +536,24 @@ def test_orphan_sweep_destroys_an_unknown_labelled_instance_and_not_other_labels
     p.reconcile_once()
     assert instance_ids(env) == [8]
     assert any(r.getMessage() == "sweep: destroying instance 7 with label ray-vast:c1" for r in caplog.records)
+
+
+def test_reconcile_passes_during_a_create_call_keep_the_instances_that_are_not_recorded_yet(env, monkeypatch):
+    env.vast.offers = [offer(1, 11), offer(2, 12)]
+    p = env.make(candidate_factor=2)
+    rent = env.vast.create_instance
+
+    def rent_then_reconcile(*args, **kwargs):
+        instance_id = rent(*args, **kwargs)
+        p.reconcile_once()  # vast lists the instance, and the provider does not know its ID yet
+        return instance_id
+
+    monkeypatch.setattr(env.vast, "create_instance", rent_then_reconcile)
+    create(p)
+    p.reconcile_once()  # a slot dropped during the call would end its instances in this pass
+    calls = env.vast.calls[env.vast.calls.index("create_instance"):]
+    assert calls == ["create_instance", "list_instances"] * 2 + ["list_instances"]  # no destroy call
+    assert instance_ids(env) == [101, 102] and set(p.state.candidates) == {101, 102}
 
 
 def test_two_workers_on_one_ip_share_one_rule(env):
