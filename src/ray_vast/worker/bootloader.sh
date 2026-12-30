@@ -7,9 +7,10 @@ import hashlib as h, os, ssl, sys, time, threading as t, urllib.request as u
 e = os.environ
 c = ssl._create_unverified_context()
 r = []
+f = lambda s, x: print("rayvast:", s, getattr(x, "reason", type(x)), flush=True)
 def get():
     try: r.append(u.urlopen("https://%s:%s/bootstrap" % (e["RAYVAST_HEAD_IP"], e["RAYVAST_PORT_A"]), context=c, timeout=30).read())
-    except Exception: pass
+    except Exception as x: f("download failed:", x)
 n = time.time()
 while time.time() - n < 600:
     x = t.Thread(target=get, daemon=True); x.start(); x.join(30)
@@ -25,8 +26,8 @@ while 1:
     try:
         u.build_opener(N).open(u.Request("%s/instances/%s/" % (e.get("RAYVAST_VAST_API", "https://console.vast.ai/api/v0"), e["CONTAINER_ID"]), method="DELETE", headers={"Authorization": "Bearer " + e["CONTAINER_API_KEY"]}), timeout=30)
         break
-    except u.HTTPError as x:
-        if x.code == 404: break
-    except Exception: pass
+    except Exception as x:
+        f("destroy failed:", x)
+        if getattr(x, "code", 0) == 404: break
     time.sleep(5)
 time.sleep(999999999)'

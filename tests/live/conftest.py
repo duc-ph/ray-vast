@@ -284,7 +284,7 @@ def aws_only(request, tmp_path_factory, run):
 
 @pytest.fixture(scope="session")
 def restricted_user(request, tmp_path_factory, run):
-    """The IAM user `ray-vast-livetest-<date>` with only the policy `ray-vast-user`, made with the getting-started
+    """The IAM user `ray-vast-livetest-<date>` with only the packaged `ray-vast-user` policy, made with the getting-started
     commands (as the admin), and a credentials file with its profile. Deleted at the end of the session (kept and reused
     with --keep-cluster). It waits for the `exclusive_account` tests, as every cluster `up` does: they change the
     account policies that the user's tests check."""

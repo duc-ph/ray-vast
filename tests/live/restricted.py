@@ -1,7 +1,7 @@
 """The restricted IAM user of the suite: the commands of the AWS permissions page ("A restricted user"), run as the
-admin with the AWS CLI. Two changes from the docs: the user name is `ray-vast-livetest-<date>` (not `ray-vast`), and
-`create-policy` of `ray-vast-user` is skipped when the policy exists (the account keeps it). The secret access key goes
-only into a mode-600 credentials file in a temp directory, never into a log."""
+admin with the AWS CLI. One change from the docs: the user and its policy are both named `ray-vast-livetest-<date>`, not
+`ray-vast` and `ray-vast-user`. So each run tests the policy of this source tree, and deletes it at the end. The secret
+access key goes only into a mode-600 credentials file in a temp directory, never into a log."""
 import json
 import os
 import subprocess
@@ -10,10 +10,12 @@ from pathlib import Path
 
 import boto3
 
+import ray_vast
 from cluster import ADMIN_PROFILE, BIN
 from liverun import assert_ours, wait_until
 
-POLICY = "ray-vast-user"
+IAM_DIR = Path(ray_vast.__file__).parent / "iam"
+POLICY_FILE = "ray-vast-user.json"
 
 
 class RestrictedUser:
@@ -36,7 +38,8 @@ class RestrictedUser:
         return done
 
     def reuse(self):
-        """--keep-cluster: use the user and the credentials file of an earlier run, if both still work. Returns True then."""
+        """--keep-cluster: use the user and the credentials file of an earlier run, if both still work and the user has the
+        policy of this source tree. Returns True then."""
         if not self.credentials_file.exists():
             return False
         import configparser
@@ -49,6 +52,11 @@ class RestrictedUser:
             return False
         if key_id not in keys:
             return False
+        for policy in self.iam.list_attached_user_policies(UserName=self.name)["AttachedPolicies"]:
+            version = self.iam.get_policy(PolicyArn=policy["PolicyArn"])["Policy"]["DefaultVersionId"]
+            document = self.iam.get_policy_version(PolicyArn=policy["PolicyArn"], VersionId=version)["PolicyVersion"]["Document"]
+            if document != json.loads(IAM_DIR.joinpath(POLICY_FILE).read_text()):
+                return False
         self.secret = secret
         self.session = boto3.Session(aws_access_key_id=key_id, aws_secret_access_key=secret)
         with open(self.log, "a") as f:
@@ -57,16 +65,9 @@ class RestrictedUser:
 
     def create(self):
         self.delete()  # a user of the same date left by a killed or kept run
-        import ray_vast
-        iam_dir = Path(ray_vast.__file__).parent / "iam"
         account = self.aws("sts", "get-caller-identity", "--query", "Account", "--output", "text").stdout.strip()
-        policy_arn = f"arn:aws:iam::{account}:policy/{POLICY}"
-        try:
-            self.iam.get_policy(PolicyArn=policy_arn)
-            with open(self.log, "a") as f:
-                f.write(f"# the policy {POLICY} exists: create-policy skipped\n")
-        except self.iam.exceptions.NoSuchEntityException:
-            assert self.aws("iam", "create-policy", "--policy-name", POLICY, "--policy-document", f"file://{iam_dir}/{POLICY}.json").returncode == 0
+        policy_arn = f"arn:aws:iam::{account}:policy/{self.name}"
+        assert self.aws("iam", "create-policy", "--policy-name", self.name, "--policy-document", f"file://{IAM_DIR}/{POLICY_FILE}").returncode == 0
         assert self.aws("iam", "create-user", "--user-name", self.name).returncode == 0
         assert self.aws("iam", "attach-user-policy", "--user-name", self.name, "--policy-arn", policy_arn).returncode == 0
         done = self.aws("iam", "create-access-key", "--user-name", self.name, secret_output=True)
@@ -92,6 +93,11 @@ class RestrictedUser:
             for policy in self.iam.list_attached_user_policies(UserName=self.name)["AttachedPolicies"]:
                 self.iam.detach_user_policy(UserName=self.name, PolicyArn=policy["PolicyArn"])
             self.iam.delete_user(UserName=self.name)
+        except self.iam.exceptions.NoSuchEntityException:
+            pass
+        account = boto3.Session(profile_name=ADMIN_PROFILE).client("sts").get_caller_identity()["Account"]
+        try:  # on its own: a killed run can leave the policy without the user
+            self.iam.delete_policy(PolicyArn=f"arn:aws:iam::{account}:policy/{self.name}")
         except self.iam.exceptions.NoSuchEntityException:
             pass
         self.credentials_file.unlink(missing_ok=True)
