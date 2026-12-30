@@ -222,6 +222,8 @@ def test_up_starts_the_head_container_and_keeps_secrets_off_command_lines(aws, c
     assert env["RAY_AUTH_TOKEN_PATH"] == f"{secrets_dir}/token" and env["RAY_TLS_SERVER_KEY"] == f"{secrets_dir}/head.key"
     assert f"--node-ip-address={env['RAYVAST_PUBLIC_IP']}" in container_command
     assert "--num-cpus=0" in container_command  # the head runs no tasks
+    # The security groups let worker IPs reach all TCP ports of the head, so the dashboard must listen on localhost only.
+    assert [o for o in container_command if o.startswith("--dashboard-host")] == ["--dashboard-host=127.0.0.1"]
     assert "--init" in options
     # Docker's default /dev/shm is 64 MB; Ray's object store (30% of RAM) then falls back to /tmp. Like Ray's
     # cluster launcher, the head host sets shm to 0.3 x 1.1 of its RAM, so it follows the head instance type.
