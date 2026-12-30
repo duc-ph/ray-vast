@@ -436,12 +436,6 @@ def test_the_port_constants_of_the_worker_match_the_copies_on_the_head():
     assert config.MAX_PROCESSES == config.WORKER_PORTS - bootstrap.LIBRARY_PORTS == 54
 
 
-def test_bootstrap_keeps_the_name_of_the_image_login_variable():
-    config, _ = bootstrap_config(make(**{"provider.image_login_env": "DOCKER_LOGIN"}))
-    assert config["provider"]["image_login_env"] == "DOCKER_LOGIN"
-    assert "image_login_env" not in bootstrap_config(make())[0]["provider"]
-
-
 @pytest.mark.parametrize("value", [None, "", 5, True, ["-u", "me", "-p", "hush"], "-u me -p hush ghcr.io", "hush/+=", "HUSH\n"])
 def test_bootstrap_rejects_an_image_login_env_that_is_no_variable_name_and_does_not_show_it(value):
     config = make()

@@ -55,7 +55,7 @@ ray-vast up cluster.yaml
 4. It makes the EC2 key pair `ray-vast-<cluster_name>` and saves the private key in `~/.ray-vast/<cluster_name>/ssh_key.pem` (mode 600).
 5. It makes the 5 security groups `ray-vast-<cluster_name>-0` … `-4`, the role policy and the instance profile. Group 0 gets one SSH rule for the public IP of your laptop.
 6. It starts the EC2 head: Ubuntu 24.04, the `instance_type` of the head node type, 60 GB gp3 disk, IMDSv2 required, no Elastic IP. User data installs Docker.
-7. For a private image, it logs in to the registry on the head. It removes this login from Docker after the build of the next step.
+7. For a private image, it logs in to the registry on the head.
 8. It builds a derived image on the head: `provider.image` plus ray-vast. Read [Where the head gets ray-vast](#where-the-head-gets-ray-vast). It reads the Ray version of the image, and warns if it is not 2.59.
 9. It measures the image size. The size sets the pull limit of the workers.
 10. It copies the vast key to the head, and the registry login of a private image. It makes the CA, the cluster token and the head certificate on the head. The CA key never leaves the head.

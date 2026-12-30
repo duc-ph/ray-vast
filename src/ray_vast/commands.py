@@ -281,23 +281,17 @@ def up(config_path, raw_config, session, ssh, *, wheel=None, vast_key, operator_
     else:
         dockerfile = DOCKERFILE_PYPI.format(image=provider["image"], requirement=f"ray-vast=={__version__}")
     ssh.run(head_ip, f"cat > {build}/Dockerfile", stdin=dockerfile)
-    build_command = f"sudo docker build -t {image_tag} {build}"
-    if image_login:
-        # The login is for the build only: it is the last step that pulls (the later steps use the images on the head). So
-        # docker keeps the login in its own config directory, which goes with the end of the build, also of a failed one.
-        docker_config = f"{secrets}/docker"
+    if image_login:  # `docker build` is the last step that pulls: the later steps use the images on the head
         try:
-            ssh.run(head_ip, f"sudo docker --config {docker_config} login -u {shlex.quote(login_user)} --password-stdin {shlex.quote(registry)}",
+            ssh.run(head_ip, f"sudo docker login -u {shlex.quote(login_user)} --password-stdin {shlex.quote(registry)}",
                     stdin=registry_token, timeout=120)
         except SshError as e:
             raise CliError(f"the login to the registry {registry} as the user {login_user} failed; see the reason below. "
                            f"Run `ray-vast down {config_path}` to remove what was created.\n{redact(str(e), [registry_token])}") from None
-        build_command = (f"sudo docker --config {docker_config} build -t {image_tag} {build}; status=$?; "
-                         f"sudo rm -rf {docker_config}; exit $status")
     out(f"pulling {provider['image']} and building the head image (a large image can take many minutes; "
         f"the limit is {HEAD_IMAGE_TIMEOUT // 60} minutes)")
     try:
-        ssh.run(head_ip, build_command, timeout=HEAD_IMAGE_TIMEOUT)
+        ssh.run(head_ip, f"sudo docker build -t {image_tag} {build}", timeout=HEAD_IMAGE_TIMEOUT)
     except SshError as e:
         if wheel:
             raise

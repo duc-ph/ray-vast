@@ -38,15 +38,12 @@ def redact(text, secrets):
 
 
 def parse_image_login(login):
-    """Return (user, token, registry) of a login string `-u <user> -p <token> <registry>`, as for `docker login`.
-    The registry comes last; without one it is Docker Hub. The error does not show the string."""
-    words, values = login.split(), {}
-    while len(words) > 1 and words[0] in ("-u", "--username", "-p", "--password"):
-        values[words[0].lstrip("-")[0]] = words[1]
-        words = words[2:]
-    if len(values) != 2 or len(words) > 1 or (words and words[0].startswith("-")):
+    """Return (user, token, registry) of a login string. It has one form, so that a missing part (an empty token) is an error
+    and never moves the next word into its place. The error does not show the string."""
+    match = re.fullmatch(r"-u\s+([^\s-]\S*)\s+-p\s+([^\s-]\S*)\s+([^\s-]\S*)", login)
+    if not match:
         raise ValueError("the image login must have the form `-u <user> -p <token> <registry>` (its value is not shown)")
-    return values["u"], values["p"], words[0] if words else "docker.io"
+    return match.groups()
 
 
 def sweep(vast, instances, cluster, keep=()):
@@ -122,8 +119,8 @@ class VastClient:
 
     def create_instance(self, offer_id, image, env, args, label, disk_gb, identity_ports, image_login=None):
         """Rent `offer_id` with the first `identity_ports` identity ports and return the new instance ID. The
-        per-instance key in the response is dropped. `image_login`: the registry login for a private image, in a form
-        that `parse_image_login` accepts; vast gets it in the one form of its docs."""
+        per-instance key in the response is dropped. `image_login`: the registry login for a private image, in the
+        form of `parse_image_login`."""
         body = {
             "client_id": "me",
             "image": image,
@@ -136,8 +133,8 @@ class VastClient:
         # vast may echo the env in an error, in any form: `redact` hides an error that holds one of these values (the join token).
         secrets = [v for k, v in env.items() if v and re.search("token|key", k, re.IGNORECASE)]
         if image_login:
-            user, registry_token, registry = parse_image_login(image_login)
-            body["image_login"] = f"-u {user} -p {registry_token} {registry}"
+            _, registry_token, _ = parse_image_login(image_login)
+            body["image_login"] = image_login
             secrets.append(registry_token)
         # A 5xx or a lost connection may still have rented the offer, so only 429 retries (no duplicate rentals).
         resp = self._request("PUT", f"/asks/{offer_id}/", json=body, retry_unsafe=False, secrets=secrets)

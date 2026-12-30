@@ -23,7 +23,7 @@ For the mechanisms, read [Enrollment and the join token](explanation/architectur
 | SSH key of the head (one EC2 key pair for each cluster) | Your laptop: `~/.ray-vast/<cluster_name>/ssh_key.pem`, mode 600. `down` deletes it and the key pair. | Your laptop user |
 | Join token (one for each candidate) | Provider memory; the instance env until enrollment | Read "The join token in the env" |
 | `CONTAINER_API_KEY` (vast key of one instance) | Worker: the bootstrap's memory and the instance env | Read "`CONTAINER_API_KEY` is readable by tasks" |
-| Registry login of a private image | Head, mode 600; vast, which gets it with each rental | Anyone with access to the head; vast; every host that you rent |
+| Registry login of a private image | Head, in two files with mode 600; vast, which gets it with each rental | Anyone with access to the head; vast; every host that you rent |
 | Job credentials (`runtime_env` `env_vars`) | Every worker that runs the job | Any code on those workers |
 
 ## Threats and defenses
@@ -169,8 +169,8 @@ A DDoS or a connection flood can stop single workers. It cannot stop the cluster
 For a private image, `up` copies the registry login to the head. The provider sends it to vast with each rental, and the host pulls the image with it. So every host that you rent can read the login and the image, also a host that never becomes a worker.
 
 - Use a token that can only read. Limit it to the one repository if the registry allows it.
-- On the head, the login is in a file with mode 600. It is not in the environment of Ray or in the head container's settings.
-- Docker on the head has the login only for the build of the head image. `up` removes it from Docker after the build.
+- The head keeps the login in two files with mode 600 until `down`: `/home/ubuntu/ray-vast-<cluster_name>/secrets/image_login` for the provider, and `/root/.docker/config.json`, where Docker saves it.
+- The login is not in the environment of Ray on the head or in the settings of the head container.
 - ray-vast does not put the login in the environment of the worker container.
 - ray-vast does not show the login in its output, its log or the state file.
 - Delete the token in the registry when you do not need it any more.

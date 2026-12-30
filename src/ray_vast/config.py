@@ -98,10 +98,11 @@ def bootstrap_config(config):
     budget = provider["max_dollars_per_hour"]
     if isinstance(budget, bool) or not isinstance(budget, (int, float)) or budget <= 0:
         raise ValueError(f"provider.max_dollars_per_hour must be a number above 0, got {budget!r}")
-    login_env = provider.get("image_login_env", "UNSET")
-    if not isinstance(login_env, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", login_env):
-        raise ValueError("provider.image_login_env must be the name of an environment variable (or of a .env key) that holds "
-                         "the login, not the login itself (its value is not shown)")
+    if "image_login_env" in provider:
+        login_env = provider["image_login_env"]
+        if not isinstance(login_env, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", login_env):
+            raise ValueError("provider.image_login_env must be the name of an environment variable (or of a .env key) that holds "
+                             "the login, not the login itself (its value is not shown)")
     for field, default in PROVIDER_DEFAULTS.items():
         provider.setdefault(field, default)
     provider.update(

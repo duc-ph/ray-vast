@@ -712,13 +712,6 @@ def test_each_rental_sends_the_image_login_from_the_secrets_dir(env, tmp_path, c
     assert "hush" not in caplog.text + repr(p) + repr(p.provider_config) + repr(p.state.blocklist)
 
 
-def test_without_image_login_env_a_rental_sends_no_login(env, tmp_path):
-    (tmp_path / "secrets" / "image_login").write_text("-u me -p hush-token ghcr.io")
-    env.vast.offers = [offer(1, 11)]
-    create(env.make())
-    assert [r["image_login"] for r in env.vast.requests] == [None]
-
-
 @pytest.mark.parametrize("content, error, match", [
     (None, FileNotFoundError, "secrets/image_login"), ("", ValueError, "image login"), ("-p hush-token", ValueError, "image login"),
 ])

@@ -305,10 +305,8 @@ ODD_TOKEN = "tok\"en'\\&+/=:$é-123"  # each character that JSON, HTML-safe JSON
 
 @pytest.mark.parametrize("login, parsed", [
     ("-u me -p tok ghcr.io", ("me", "tok", "ghcr.io")),
-    ("--password tok --username me registry.example.com:5000\n", ("me", "tok", "registry.example.com:5000")),
-    ("-u me -p tok", ("me", "tok", "docker.io")),
+    ("-u  me\t-p tok registry.example.com:5000", ("me", "tok", "registry.example.com:5000")),
     (f"-u me -p {ODD_TOKEN} docker.io", ("me", ODD_TOKEN, "docker.io")),
-    (f"-u me -p -{ODD_TOKEN} docker.io", ("me", f"-{ODD_TOKEN}", "docker.io")),
     ("-u AWS -p " + "eyJw" * 450 + " 1.dkr.ecr.us-west-2.amazonaws.com", ("AWS", "eyJw" * 450, "1.dkr.ecr.us-west-2.amazonaws.com")),
 ])
 def test_an_image_login_gives_user_token_and_registry(login, parsed):
@@ -318,6 +316,8 @@ def test_an_image_login_gives_user_token_and_registry(login, parsed):
 @pytest.mark.parametrize("login", [
     "", "HUSHHUSH", "-u HUSHHUSH", "-p HUSHHUSH docker.io", "-u me -p", "-u me -p HUSHHUSH docker.io extra",
     "docker.io -u me -p HUSHHUSH", "-u me -p HUSHHUSH --password-stdin", "docker login -u me -p HUSHHUSH",
+    "-u me -p HUSHHUSH", "-u AWS -p  HUSHHUSH.amazonaws.com", "-p HUSHHUSH -u me docker.io", "--username me --password HUSHHUSH docker.io",
+    "-u -me -p HUSHHUSH docker.io", "-u me -p -HUSHHUSH docker.io",
 ])
 def test_an_image_login_that_does_not_parse_is_an_error_that_does_not_show_it(login):
     with pytest.raises(ValueError, match="-u <user> -p <token> <registry>") as e:
@@ -329,11 +329,9 @@ def test_an_image_login_that_does_not_parse_is_an_error_that_does_not_show_it(lo
 def test_create_instance_sends_the_image_login(client):
     responses.put(f"{BASE_URL}/asks/1/", json=CREATE_OK)
     client.create_instance(1, "img", {}, [], "l", 20, identity_ports=64, image_login="-u me -p tok ghcr.io")
-    client.create_instance(1, "img", {}, [], "l", 20, identity_ports=64, image_login="--username me --password tok")
     client.create_instance(1, "img", {}, [], "l", 20, identity_ports=64)
-    with_login, without_registry, without_login = (json.loads(c.request.body) for c in responses.calls)
+    with_login, without_login = (json.loads(c.request.body) for c in responses.calls)
     assert with_login["image_login"] == "-u me -p tok ghcr.io"
-    assert without_registry["image_login"] == "-u me -p tok docker.io"
     assert "image_login" not in without_login
 
 
@@ -345,6 +343,7 @@ HIDDEN = "<hidden: the text holds a secret>"
     (400, f"bad login -u me -p {ODD_TOKEN} docker.io"),
     (400, json.dumps({"image_login": f"-u me -p {ODD_TOKEN} docker.io"})),
     (400, json.dumps({"token": ODD_TOKEN})),
+    (400, json.dumps({"token": ODD_TOKEN}).replace("&", "\\u0026")),  # HTML-safe JSON
     (400, f"bad login -u me -p {ODD_TOKEN[:10]}..."),
     (400, "x" * 295 + ODD_TOKEN),  # the token starts before the end of the 300 characters that the error shows
     (200, json.dumps({"success": False, "msg": json.dumps({"image_login": f"-u me -p {ODD_TOKEN} docker.io"})})),

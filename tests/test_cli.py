@@ -1291,7 +1291,8 @@ def private_yaml(tmp_path, monkeypatch):
     return path
 
 
-@pytest.mark.parametrize("value", [None, "", "  ", REGISTRY_TOKEN, f"docker login -u me -p {REGISTRY_TOKEN}"])
+@pytest.mark.parametrize("value", [None, "", "  ", REGISTRY_TOKEN, f"docker login -u me -p {REGISTRY_TOKEN}",
+                                   "-u AWS -p  hush.dkr.ecr.us-west-2.amazonaws.com"])  # the `aws` command for the token failed
 def test_main_up_without_a_usable_image_login_names_the_field_and_creates_nothing(aws, home, fake_ssh, private_yaml, wheel, capsys, monkeypatch, value):
     if value is None:
         monkeypatch.delenv("DOCKER_LOGIN")
@@ -1305,35 +1306,30 @@ def test_main_up_without_a_usable_image_login_names_the_field_and_creates_nothin
     assert what_is_left(aws, FakeVast()) == [] and fake_ssh.fake.calls == []
 
 
-def test_main_up_logs_in_to_the_registry_for_the_build_only(aws, home, fake_ssh, private_yaml, wheel, capsys):
+def test_main_up_logs_in_to_the_registry_before_the_build(aws, home, fake_ssh, private_yaml, wheel, capsys):
     fake_ssh.fake = FakeSsh()
     assert main_up(private_yaml, wheel) == 0
     commands_run = [c[2] for c in fake_ssh.fake.calls]
-    config = f"/home/ubuntu/ray-vast-{CLUSTER}/secrets/docker"
     [login] = [i for i, c in enumerate(commands_run) if " login " in c]
     [build] = [i for i, c in enumerate(commands_run) if " build " in c]
-    assert commands_run[login] == f"sudo docker --config {config} login -u me --password-stdin ghcr.io"
+    assert commands_run[login] == "sudo docker login -u me --password-stdin ghcr.io"
     assert fake_ssh.fake.calls[login][3] == REGISTRY_TOKEN
     assert commands_run[0].startswith("cloud-init status") and 0 < login < build
-    assert commands_run[build].startswith(f"sudo docker --config {config} build -t ray-vast-{CLUSTER}:head ")
+    assert commands_run[build] == f"sudo docker build -t ray-vast-{CLUSTER}:head /home/ubuntu/ray-vast-{CLUSTER}/build"
     out, err = capsys.readouterr()
     state = (home / ".ray-vast" / f"{CLUSTER}.json").read_text()
     assert "hush" not in "\n".join(commands_run) + out + err + state
 
 
-@pytest.mark.parametrize("build_exit", [0, 7])
-def test_up_removes_the_registry_login_of_docker_after_the_build_also_when_it_fails(aws, private_yaml, wheel, tmp_path, build_exit):
+def test_the_user_and_the_registry_stay_one_word_each_in_the_login_command(aws, private_yaml, wheel, tmp_path, monkeypatch):
+    user, registry = "me;id$(id)", "ghcr.io;id$(id)"
+    monkeypatch.setenv("DOCKER_LOGIN", f"-u {user} -p {REGISTRY_TOKEN} {registry}")
     ssh = run_up(aws, private_yaml, wheel, tmp_path)
-    [build] = [c[2] for c in ssh.calls if " build " in c[2]]
-    login_dir, bin_dir = tmp_path / "docker-login", tmp_path / "bin"
-    login_dir.mkdir()
-    bin_dir.mkdir()
-    (login_dir / "config.json").write_text("{}")
-    (bin_dir / "sudo").write_text(f'#!/bin/sh\n[ "$1" = docker ] || exec "$@"\ntest -f {login_dir}/config.json && exit {build_exit}\nexit 99\n')
-    (bin_dir / "sudo").chmod(0o755)
-    command = build.replace(f"/home/ubuntu/ray-vast-{CLUSTER}/secrets/docker", str(login_dir))
-    done = subprocess.run(["bash", "-c", command], env={"PATH": f"{bin_dir}:/usr/bin:/bin"}, check=False)
-    assert done.returncode == build_exit and not login_dir.exists()
+    [login] = [c[2] for c in ssh.calls if " login " in c[2]]
+    (tmp_path / "sudo").write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+    (tmp_path / "sudo").chmod(0o755)
+    done = subprocess.run(["bash", "-c", login], env={"PATH": f"{tmp_path}:/usr/bin:/bin"}, capture_output=True, text=True, check=False)
+    assert done.stdout.splitlines() == ["docker", "login", "-u", user, "--password-stdin", registry]
 
 
 @pytest.mark.parametrize("reason, shown", [
@@ -1368,4 +1364,4 @@ def test_up_writes_the_image_login_for_the_provider_with_mode_600_before_the_hea
 def test_up_without_image_login_env_makes_no_login_and_no_login_file(aws, cluster_yaml, wheel, tmp_path, monkeypatch):
     monkeypatch.setenv("DOCKER_LOGIN", IMAGE_LOGIN)
     ssh = run_up(aws, cluster_yaml, wheel, tmp_path)
-    assert not any(" login " in c[2] or "image_login" in c[2] or "--config" in c[2] for c in ssh.calls)
+    assert not any(" login " in c[2] or "image_login" in c[2] for c in ssh.calls)

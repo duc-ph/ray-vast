@@ -45,7 +45,7 @@ The head container logs in the local time zone of the head.
 
 ### The registry refuses the login of a private image
 
-The token of the login expired or was deleted. An AWS ECR token expires after 12 hours.
+The token of the login expired or was deleted.
 `up` worked, but no new worker arrives. For each rental, `monitor.log` has a line with the pull error of the host:
 
 ```text
@@ -54,10 +54,8 @@ ending instance <id> (machine <id>, ip None): "instance status 'loading': Error 
 
 The reason is `<hidden: the text holds a secret>` if the error of the host shows the token.
 The provider destroys the instance and blocks the host for 1 day (blocklist `network`). If vast reports no error, the instance ends at the pull limit: `not running with an IP after <seconds> s`.
-After 3 slots in a row with no worker, `monitor.log` has `slots in a row ended with no enrolled worker`, and the provider stops the launches of the node type for 10 minutes. Then it tries again with the same login.
 
-The workers that run already stay. To get new workers, set the variable to a new login, and run `ray-vast down` and `ray-vast up`.
-Read [Use a private image](node-types.md#use-a-private-image).
+What to do: read [The registry login does not renew](../reference/limits.md#the-registry-login-does-not-renew).
 
 ### A worker is refused for no hairpin NAT
 
@@ -192,8 +190,9 @@ Run the `export RAY_AUTH_MODE=token RAY_AUTH_TOKEN_PATH=...` line that `ray-vast
 | Error | Cause | What to do |
 |---|---|---|
 | ``cluster <name> already exists; use `ray-vast down` first`` | An EC2 head with the cluster tag, or `~/.ray-vast/<cluster_name>.json`, exists. | Run `ray-vast down cluster.yaml`. |
-| `the head image build failed while installing ray-vast==<version> from PyPI` | The `docker build` on the head failed. Possible causes: the version is not on PyPI, PyPI is not reachable, or the base image pull failed. A private image needs a login. | Read the build output below the message. For a private image, read [Use a private image](node-types.md#use-a-private-image). Run `ray-vast down cluster.yaml`. Read [CLI](../reference/cli.md). |
-| `provider.image_login_env: the variable that it names must be set` | The variable is not set or is empty, or its value does not have the form `-u <user> -p <token> <registry>`. Or the field holds the login and not the name of the variable. | Set the variable in `.env` or in the environment. Read [Use a private image](node-types.md#use-a-private-image). |
+| `the head image build failed while installing ray-vast==<version> from PyPI` | The `docker build` on the head failed. Possible causes: the version is not on PyPI, PyPI is not reachable, or the base image pull failed. A pull fails when a private image has no login, or when the login is for another registry than `provider.image`. | Read the build output below the message. For a private image, read [Use a private image](node-types.md#use-a-private-image). Run `ray-vast down cluster.yaml`. Read [CLI](../reference/cli.md). |
+| `provider.image_login_env must be the name of an environment variable` | The field holds the login, or another value that is not a variable name. | Put the name of the variable in the field, and the login in the variable. Read [Use a private image](node-types.md#use-a-private-image). |
+| `provider.image_login_env: the variable that it names must be set` | The variable is not set or is empty, or its value does not have the form `-u <user> -p <token> <registry>`. For example, the command that makes the token failed, so the token is empty. | Set the variable in `.env` or in the environment. Read [Use a private image](node-types.md#use-a-private-image). |
 | `the login to the registry <registry> as the user <user> failed` | The registry refused the login on the head. The reason is below the message. Often the token expired or is for another registry. | Run `ray-vast down cluster.yaml`. Set the variable to a new login, and run `up` again. |
 | `region <region> has no default VPC` | ray-vast puts the head in the default VPC of the region. Somebody deleted it. | Run the command in the message: `aws ec2 create-default-vpc --region <region>`. Then run `up` again. |
 | `the IAM policy ray-vast-head-boundary does not exist ... these credentials cannot create it` | A restricted user runs the first `up` in the account. | An admin creates the policy once. Read [The boundary policy](../reference/iam.md#the-boundary-policy). |

@@ -200,16 +200,16 @@ provider:
   image_login_env: IMAGE_LOGIN
 ```
 
-The value of the variable has the form `-u <user> -p <token> <registry>`.
+The value of the variable has the form `-u <user> -p <token> <registry>`. All three parts are required. For Docker Hub, the registry is `docker.io`.
 Set it in the environment or in `.env`, in the directory where you run ray-vast. The environment wins over `.env`.
 
-The hosts that you rent can read the login. Use a token that can only read, and only this one repository if the registry allows it. Read [The registry login goes to every host](../security.md#the-registry-login-goes-to-every-host).
+The hosts that you rent can read the login, so use a read-only token. Read [The registry login goes to every host](../security.md#the-registry-login-goes-to-every-host).
 
-The login must stay valid until you run `ray-vast down`. ray-vast uses it for each new worker and does not renew it. Read [The registry login does not renew](../reference/limits.md#the-registry-login-does-not-renew).
+The token must live longer than the cluster. Read [The registry login does not renew](../reference/limits.md#the-registry-login-does-not-renew).
 
 #### Docker Hub
 
-1. In the Docker Hub account settings, make a personal access token with the permission **Read-only**. Choose an expiration date after the end of your cluster. This token can read all repositories of the account.
+1. In the Docker Hub account settings, make a personal access token with the permission **Read-only**. Choose an expiration date after the end of your cluster. This token can read all repositories of the account. An organization access token can be limited to some repositories.
 2. Add the login to `.env`:
 
     ```text
@@ -221,7 +221,7 @@ The login must stay valid until you run `ray-vast down`. ray-vast uses it for ea
 
 #### AWS ECR
 
-An ECR token expires after 12 hours. Then the cluster can add no new workers that must pull the image. For a longer cluster, use a registry with a token that lives longer.
+An ECR token expires after 12 hours. Read [The registry login does not renew](../reference/limits.md#the-registry-login-does-not-renew).
 
 1. Make an IAM user or role that can only pull this repository. It needs `ecr:GetAuthorizationToken` on `*`, and `ecr:BatchGetImage` and `ecr:GetDownloadUrlForLayer` on the repository. The ECR token has the same ECR rights as this user or role.
 2. Make a token with the AWS profile of this user or role, and set the variable in the terminal where you run ray-vast:
