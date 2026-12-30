@@ -42,11 +42,11 @@ For the mechanisms, read [Enrollment and the join token](explanation/architectur
 - The bootstrap refuses a PEM with more than one certificate. It builds the PEM again from the hashed DER.
 - All later calls verify the head: the chain and the IP SAN.
 
-**A stranger enrolls as one of our candidates**
+**A stranger enrolls as one of your candidates**
 
 - The head accepts `/enroll` only for a known candidate, from its public IP, with its join token, and only once.
 
-**A stranger kills our candidates with junk `/enroll` calls**
+**A stranger kills your candidates with junk `/enroll` calls**
 
 - A refusal before a valid join token destroys nothing.
 
@@ -59,7 +59,7 @@ For the mechanisms, read [Enrollment and the join token](explanation/architectur
 
 - TLS and the token protect the traffic.
 - Co-tenants share the bridge (172.17.0.0/16). They can reach every Ray port.
-- So the host check runs on each host. It refuses a container with NET_RAW or NET_ADMIN in `CapBnd`.
+- So the host checks run on each host. They refuse a container with NET_RAW or NET_ADMIN in `CapBnd`.
 
 **A host with a wrong egress IP, closed ports or a shared network namespace**
 
@@ -87,7 +87,7 @@ For the mechanisms, read [Enrollment and the join token](explanation/architectur
 **A worker that the head no longer controls keeps running and costs money**
 
 - The watchdog destroys its own instance after 5 minutes with no heartbeat, on a 403 answer, and on signals.
-- The watchdog never only exits.
+- The watchdog never exits without a destroy of its instance.
 
 **A dishonest host**
 
@@ -103,7 +103,7 @@ A host has root access to the container. A malicious host can:
 - read and change your data and your results on that worker;
 - join the cluster as a valid node and run code on other nodes, as any node can.
 
-ray-vast cannot stop this. Do not send secrets to a cluster that you cannot afford to lose. Use credentials with minimal rights for your jobs.
+ray-vast cannot stop this. Do not send a secret to a cluster if you cannot afford to lose the secret. Use credentials with minimal rights for your jobs.
 
 ## Known gaps (documented risks)
 
@@ -122,7 +122,7 @@ The token stays readable in `/proc/1/environ` of the worker. This is harmless, b
 ### Full vast account key on the head
 
 The head holds your full vast account API key. The key has no scope.
-A scope would give little protection: vast adds fixed rights to every key. These rights let the key read the account, list all instances, and change the SSH keys of the account.
+A scope would give little protection, because vast adds fixed rights to every key. These rights let the key read the account, list all instances, and change the SSH keys of the account.
 
 A thief who reaches the head can:
 
@@ -166,7 +166,7 @@ A DDoS or a connection flood can stop single workers. It cannot stop the cluster
 
 ### The registry login goes to every host
 
-For a private image, `up` copies the registry login to the head. The provider sends it to vast with each rental, and the host pulls the image with it. So every host that you rent can read the login and the image, also a host that never becomes a worker.
+For a private image, `up` copies the registry login to the head. The provider sends it to vast with each rental, and the host pulls the image with it. So every host that you rent can read the login and the image. This includes a host that never becomes a worker.
 
 - Use a token that can only read. Limit it to the one repository if the registry allows it.
 - The head keeps the login in two files with mode 600 until `down`: `/home/ubuntu/ray-vast-<cluster_name>/secrets/image_login` for the provider, and `/root/.docker/config.json`, where Docker saves it.

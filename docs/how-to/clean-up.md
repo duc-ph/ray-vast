@@ -10,7 +10,7 @@ ray-vast down cluster.yaml
 
 `down` finds the resources of the cluster by tag, name and label. So it works in these cases:
 
-- `up` failed half way;
+- `up` failed before it finished;
 - the head is gone;
 - the local state file `~/.ray-vast/<cluster_name>.json` is missing.
 
@@ -20,7 +20,7 @@ The steps of `down` are in [CLI](../reference/cli.md#ray-vast-down).
 
 ## 2. Run `down` again if something is left
 
-`down` lists what is left and exits with code 1. Most leftovers are slow AWS or vast deletes. Run `down` again.
+`down` lists what is left and exits with code 1. Most leftovers are resources that AWS or vast deletes slowly. Run `down` again.
 
 Two lines can follow the list:
 
@@ -54,5 +54,5 @@ Then do one of these steps:
 - Put `VAST_API_KEY` in `.env`, or put the key in `~/.config/vastai/vast_api_key`. Then run `down` again.
 - Run `vastai show instances`. Destroy the instances with the label `ray-vast:<cluster_name>`.
 
-The instances also destroy themselves after the head is gone: a worker within 5 minutes, a candidate within 10 minutes.
+The instances also destroy themselves after the head is gone. A worker does this within 5 minutes, and a candidate within 10 minutes.
 Read [Worker life cycle and the watchdog](../explanation/architecture.md#worker-life-cycle-and-the-watchdog).

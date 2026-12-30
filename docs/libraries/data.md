@@ -4,8 +4,8 @@ Datasets, maps, shuffles, `groupby`, batch inference, reads and writes.
 
 ## Status
 
-- **One worker 🟨:** Reads, maps, `groupby` and GPU batch inference work. Write the output to a cloud bucket. A local output path stays on the worker.
-- **Many workers 🟨:** Tasks and GPU inference actors run on many workers. Write the output to a cloud bucket. A local output path stays on each worker.
+- **One worker 🟨:** Reads, maps, `groupby` and GPU batch inference work. Write the output to a cloud bucket. Files in a local output path stay on the worker.
+- **Many workers 🟨:** Tasks and GPU inference actors run on many workers. Write the output to a cloud bucket. Files in a local output path stay on each worker.
 
 Submit your work with `ray job submit`. The workers need credentials for your bucket. Read [Submit jobs](jobs.md#pass-credentials-to-the-job).
 
@@ -73,8 +73,8 @@ Read [Threads](many-tasks.md#threads).
 | What | Do this instead |
 |---|---|
 | `groupby` or `random_shuffle` with the defaults, on a cluster with more CPUs than *N*. Ray Data starts one aggregator for each CPU (up to 128). The job hangs, or fails with `RaySystemError: Failed to startup worker after retrying 5 times ... _shuffle_block`. | Use all the settings above. |
-| `resource_limits` and fewer aggregators, without `override_num_blocks`. The `_shuffle_block` tasks do not obey `resource_limits`. On a 24-CPU worker, 16 ran at the same time and took all 14 worker ports. | Also set `override_num_blocks` = *N* // 2 on the read. |
-| A local output path (for example `write_parquet("/tmp/out")`). The files stay on each worker. The head and your laptop do not see them. | Write to a cloud bucket. |
+| `resource_limits` and fewer aggregators, without `override_num_blocks`. `resource_limits` does not limit the `_shuffle_block` tasks. On a 24-CPU worker, 16 ran at the same time and took all 14 worker ports. | Also set `override_num_blocks` = *N* // 2 on the read. |
+| A local output path (for example `write_parquet("/tmp/out")`). The files stay on each worker. The head and your laptop do not have them. | Write to a cloud bucket. |
 
 ## If it fails
 

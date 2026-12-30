@@ -16,7 +16,7 @@ Submit your work with `ray job submit`. The workers and the driver (on the head)
 
 ## When you need the settings
 
-Use `storage_path` always. Use the CPU values only in these cases:
+Always use `storage_path`. Use the CPU values only in these cases:
 
 - Your trials ask for less than 1 CPU.
 - Each trial starts Ray tasks of its own.
@@ -64,7 +64,7 @@ tuner = tune.Tuner(tune.with_resources(trainable, resources), ...)
 | `TuneConfig(max_concurrent_trials=...)` | 5 | *N* // 2 |
 | `RunConfig(storage_path=...)` | `s3://...` | A cloud bucket |
 
-- A trial that starts a Ray task needs 2 processes. So `max_concurrent_trials` = *N* // 2 keeps the trials in the limit.
+- A trial that starts a Ray task needs 2 processes. So `max_concurrent_trials` = *N* // 2 keeps the trials within the limit.
 - `max_concurrent_trials` is for the full cluster. With more workers, it stays safe.
 
 ## Threads

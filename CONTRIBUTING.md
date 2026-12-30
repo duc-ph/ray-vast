@@ -78,7 +78,7 @@ Always give `tests/live` or a file in it, so that pytest loads `tests/live/conft
 
 Each test writes `test-results/<UTC date>/<test name>/result.json` and its evidence. `--results-dir DIR` changes the root. The cluster fixtures run `ray-vast up` once and `ray-vast down` at the end, also after a failure or Ctrl-C. Each run ends with a vast label sweep and an AWS check of the test names.
 
-To debug, add `--keep-cluster`. The run keeps its clusters (it prints a `KEPT CLUSTER` line for each), and the next run with the option uses them again. Do the final run without the option: it ends the kept clusters and makes fresh ones.
+To debug, add `--keep-cluster`. The run keeps its clusters (it prints a `KEPT CLUSTER` line for each), and the next run with the option uses them again. Do the final run without the option. That run ends the kept clusters and makes new ones.
 
 The release check (`tests/live/test_release.py`) runs the getting-started tutorial with ray-vast from PyPI. It runs only when you set `RAYVAST_LIVE_RELEASE=<version>`.
 
@@ -103,7 +103,7 @@ Do steps 1 to 3 on the same commit. GitHub Actions does not run these steps.
 - A session check fails the run if a test leaves a process or a container behind.
 - Container names start with `<family>-<pid>-`. The session check removes only the containers of its own run. So runs can overlap.
 - A killed run cannot remove its containers. So each run removes the `rvworker-` and `rvlocal-` containers of dead pids at its start. It also removes its own containers at exit, after Ctrl-C and on SIGTERM (`tests/fakes/containers.py`). It never removes the containers of a live pid. A new container family must go into `FAMILIES` there.
-- The bootstrap tests set `RAYVAST_DIR` to a temp directory, so runs can overlap.
+- The bootstrap tests set `RAYVAST_DIR` to a temporary directory, so runs can overlap.
 
 ### Secrets
 

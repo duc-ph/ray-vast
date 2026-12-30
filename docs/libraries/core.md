@@ -57,10 +57,10 @@ CPUS = max(n["Resources"]["CPU"] for n in ray.nodes()
            if n["Alive"] and n["Resources"].get("CPU", 0) > 0)
 ```
 
-If your worker types have different `CPU` values, this gives the largest. Then the workers of the smaller types run fewer tasks at the same time.
-To keep the workers alike, give all worker types the same `CPU`. Read [Choose node types and GPU images](../how-to/node-types.md).
+If your worker node types have different `CPU` values, this gives the largest. Then the workers of the smaller node types run fewer tasks at the same time.
+To keep the workers alike, give all worker node types the same `CPU`. Read [Choose node types and GPU images](../how-to/node-types.md).
 
-Ray has no setting for the most actors on a worker. So `num_cpus` is the control. With `num_cpus` = `CPU` / *N*, at most *N* actors fit on a worker.
+Ray has no setting for the most actors on a worker. So use `num_cpus` to limit them. With `num_cpus` = `CPU` / *N*, at most *N* actors fit on a worker.
 
 ## Threads
 
@@ -73,7 +73,7 @@ Read [Threads](many-tasks.md#threads).
 
 | What | Do this instead |
 |---|---|
-| Many actors with the default `num_cpus`. An actor needs 1 CPU to start but holds 0 CPUs while it runs, so many actors fit on one worker. | Set `num_cpus` = `CPU` / *N* on each actor. |
+| Many actors with the default `num_cpus`. Such an actor needs 1 CPU to start, but it holds 0 CPUs while it runs. So many of these actors fit on one worker. | Set `num_cpus` = `CPU` / *N* on each actor. |
 | More than *N* // 2 actors that each wait for their own task. The actors take all processes, and the tasks get none. | Use a pool of *N* // 2 actors. |
 
 ## If it fails

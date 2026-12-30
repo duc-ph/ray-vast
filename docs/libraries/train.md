@@ -11,13 +11,13 @@ Submit your work with `ray job submit`. The workers and the driver (on the head)
 
 ## What is different on vast
 
-- Train on one worker. Use a node type with `GPU: 2` or more for more GPUs, for example [`gpu-80gb.yaml`](https://github.com/duc-ph/ray-vast/blob/main/src/ray_vast/examples/gpu-80gb.yaml). Read [No multi-node Ray Train](../reference/limits.md#no-multi-node-ray-train).
+- Train on one worker. For more GPUs, use a node type with `GPU: 2` or more, for example [`gpu-80gb.yaml`](https://github.com/duc-ph/ray-vast/blob/main/src/ray_vast/examples/gpu-80gb.yaml). Read [No multi-node Ray Train](../reference/limits.md#no-multi-node-ray-train).
 - Set `storage_path` to a cloud bucket. Read [Checkpoints need cloud storage](../reference/limits.md#checkpoints-need-cloud-storage).
 - Install PyTorch in the job (`--runtime-env-json '{"pip": ["torch==2.7.1"]}'`), or build it into the image.
 
 ## When you need the settings
 
-Use the [settings](#settings) for the storage and the placement always. Use the CPU values only in these cases:
+Always use the [settings](#settings) for the storage and the placement. Use the CPU values only in these cases:
 
 - You set `resources_per_worker={"CPU": ...}` below 1.
 - `num_workers` is more than *N*.

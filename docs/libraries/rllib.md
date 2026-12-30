@@ -16,7 +16,7 @@ Submit your work with `ray job submit`. Install PyTorch in the job (`--runtime-e
 
 ## When you need the settings
 
-Use `STRICT_PACK` for learners always. Use the CPU values only in these cases:
+Always use `STRICT_PACK` for learners. Use the CPU values only in these cases:
 
 - You set `num_cpus_per_env_runner` below 1.
 - `num_env_runners` on one worker is more than *N*.
@@ -25,7 +25,9 @@ Use `STRICT_PACK` for learners always. Use the CPU values only in these cases:
 
 `CPU` is the `CPU` of the node type in your cluster YAML. *N* is the number of processes at once of the worker. Read it in the [start line](many-tasks.md#the-number-of-processes-at-once).
 
-The values below are an example for *N* = 10 and `CPU` = 24. Use the values of your workers. Env runners:
+The values below are an example for *N* = 10 and `CPU` = 24. Use the values of your workers.
+
+Set the env runners:
 
 ```python
 from ray.rllib.algorithms.ppo import PPOConfig
@@ -38,7 +40,7 @@ algo = config.build_algo()
 algo.train()
 ```
 
-Learners: put all learners on one worker. Run the algorithm through Tune with `STRICT_PACK`:
+Put all learners on one worker. Run the algorithm through Tune with `STRICT_PACK`:
 
 ```python
 from ray import tune

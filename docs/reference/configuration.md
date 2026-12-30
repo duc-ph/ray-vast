@@ -70,7 +70,7 @@ head:
 
 ## `offer_query`
 
-A YAML mapping in the vast API JSON form. Each key is a vast offer field. Each value is a mapping from an operator to a value.
+`offer_query` is a YAML mapping in the vast API JSON form. Each key is a vast offer field. Each value is a mapping from an operator to a value.
 
 | Operator | Meaning | Value |
 |---|---|---|
@@ -119,7 +119,7 @@ CPU and memory:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `cpu_cores_effective` | number | The virtual CPUs that the instance gets. ray-vast adds a floor. |
+| `cpu_cores_effective` | number | The virtual CPUs that the instance gets. ray-vast adds a minimum. |
 | `cpu_cores` | integer | The virtual CPUs of the machine. |
 | `cpu_ghz` | number | CPU clock speed, in GHz. |
 | `cpu_ram` | number | System memory of the instance, in **MB**. |
@@ -141,8 +141,8 @@ Network:
 | `inet_up` | number | Upload speed, in Mb/s. A fast network moves Ray objects between hosts sooner. |
 | `inet_down_cost` | number | Download traffic price, in $/GB. |
 | `inet_up_cost` | number | Upload traffic price, in $/GB. |
-| `direct_port_count` | integer | Open ports on the router of the host. ray-vast adds a floor. |
-| `static_ip` | boolean | `true` if the IP address is stable. When the IP address of a worker changes, ray-vast destroys the worker. Use it for long jobs. |
+| `direct_port_count` | integer | Open ports on the router of the host. ray-vast adds a minimum. |
+| `static_ip` | boolean | `true` if the IP address is stable. When the IP address of a worker changes, ray-vast destroys the worker. Use this field for long jobs. |
 
 Host:
 
@@ -185,4 +185,4 @@ ray-vast does not add `verified` or `datacenter`. We highly recommend `verified:
 
 The search also sends `type: on-demand` and `limit: 100`.
 
-How to write a good query: [Choose node types and GPU images](../how-to/node-types.md).
+To write a good query, read [Choose node types and GPU images](../how-to/node-types.md).

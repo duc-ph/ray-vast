@@ -37,13 +37,13 @@ Other facts:
 
 - Ray has no setting for the total number of worker processes. Idle worker processes keep their ports up to `RAY_num_workers_soft_limit`. ray-vast sets this limit to the smaller of the node type's `CPU` and half the worker ports. So a job that needs a new kind of worker process (for example, another runtime env) finds a free port.
 - `up` warns if `CPU` is above 54. Read [Many tasks or actors](../libraries/many-tasks.md).
-- An outbound connection can hold a worker port. The worker ports are in the kernel's ephemeral port range, because vast maps each host port to the same container port. Ray then uses another free worker port. When no worker port is free, a worker process does not start (`No available ports` in the worker log). The heartbeat counts these ports as in use. ray-vast cannot prevent this: a reserved port range needs `NET_ADMIN`, and vast hosts do not give it.
+- An outbound connection can hold a worker port. The worker ports are in the kernel's ephemeral port range, because vast maps each host port to the same container port. Ray then uses another free worker port. When no worker port is free, a worker process does not start (`No available ports` in the worker log). The heartbeat counts these ports as in use. ray-vast cannot prevent this, because a reserved port range needs `NET_ADMIN`, and vast hosts do not give it.
 
 ## The process limit of vast hosts
 
 A vast container has a limit on processes and threads together (the process limit, `pids.max`).
 vast sets the limit from the CPU share of the container: 256 for each whole core of its CPU quota. The CPU quota is 0.96 × the offer's `cpu_cores_effective`.
-So a host with 6 effective cores (a quota of 5.76 cores) has 1280, and a host with 40 effective cores has 9728. We measured this rule on 319 of 322 machines.
+So a host with 6 effective cores (a quota of 5.76 cores) has a limit of 1280, and a host with 40 effective cores has a limit of 9728. We measured this rule on 319 of 322 machines.
 At the limit, Ray cannot start a thread. The raylet can stop, and then the worker destroys itself.
 
 ray-vast keeps each worker below its limit:
@@ -94,12 +94,12 @@ Set `storage_path` to a cloud bucket, and give the workers credentials for it. R
 
 ## Certificates do not renew
 
-The CA and every node certificate live 365 days.
+The CA and every node certificate are valid for 365 days.
 To renew, run `ray-vast down` and `ray-vast up`.
 
 ## The head has no Elastic IP
 
-A reboot of the head keeps its IP, but the cluster does not survive it. The head container has no restart policy, and the provider keeps its state in memory only.
+A reboot of the head keeps its IP, but the cluster is lost. The head container has no restart policy, and the provider keeps its state in memory only.
 After a reboot, or after an EC2 stop and start (the IP changes), run `ray-vast down` and `ray-vast up`. The old workers destroy themselves.
 
 ## No self-healing
@@ -127,7 +127,7 @@ For a private image, the head keeps the registry login that `up` read. It uses t
 When the token expires, vast cannot pull the image for a new worker. The workers that run already are not affected.
 An AWS ECR token expires after 12 hours.
 
-- Use a registry token that lives longer than the cluster, or run the cluster for less time than the token lives.
+- Use a registry token that is valid for longer than the cluster runs, or run the cluster for less time than the token is valid.
 - To use a new token, set the variable again, and run `ray-vast down` and `ray-vast up`.
 
 The symptoms are in [The registry refuses the login of a private image](../how-to/troubleshoot.md#the-registry-refuses-the-login-of-a-private-image).

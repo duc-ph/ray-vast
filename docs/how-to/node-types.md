@@ -30,7 +30,7 @@ available_node_types:
 
 ray-vast does not add `verified` or `datacenter` to the query. You set them. We highly recommend `verified: {eq: true}` and `datacenter: {eq: true}` in every node type. The example YAMLs have them.
 
-We rented about 430 vast machines and measured these rates:
+We rented about 430 vast hosts and measured these rates:
 
 | Hosts | Not started in 12 min | All identity ports reachable from outside |
 |---|---|---|
@@ -57,8 +57,8 @@ The provider adds `cpu_cores_effective >= max(CPU, 5)` and `num_gpus == GPU` to 
 Each worker runs a limited number of Ray processes at the same time. Read [Many tasks or actors](../libraries/many-tasks.md).
 The filters make sure that every worker runs at least `CPU` processes at once, for `CPU` up to 54:
 
-- The core floor: vast sets the process limit of the container from its CPU quota. More cores give more processes. A host with 5 effective cores runs 6 processes at once. A host with 4 runs only 2, so the floor is 5.
-- The port floor `direct_port_count >= 10 + min(CPU, 54)`: each process needs one port.
+- The core minimum: vast sets the process limit of the container from its CPU quota. More cores give more processes. A host with 5 effective cores runs 6 processes at once. A host with 4 runs only 2, so the minimum is 5.
+- The port minimum `direct_port_count >= 10 + min(CPU, 54)`: each process needs one port.
 
 A worker never runs more than 54 processes at once. If you set `CPU` above 54, `ray-vast up` warns. Then use `num_cpus` above 1 for your tasks and actors. Read [Many tasks or actors](../libraries/many-tasks.md).
 
@@ -114,10 +114,10 @@ Use this to make one node type for each CPU size:
 `GPU: 1` alone is not enough. A GTX 1080 and an H100 are very different.
 Set a GPU memory range and a `dlperf` minimum.
 
-- GPU memory tiers in the vast market: 8, 12, 16, 24, 32, 48, 80, 96 and 140+ GB. The speed can be very different inside one tier.
-- `dlperf` is vast's deep learning speed score. Use it for speed.
+- The GPU memory tiers in the vast market are 8, 12, 16, 24, 32, 48, 80, 96 and 140+ GB. The speed can be very different inside one tier.
+- `dlperf` is vast's deep learning speed score. Use it to compare speed.
 - Do not use `total_flops`. It is FP32 speed without tensor cores.
-- `verified` and `datacenter` in the offer query remove many offers. A narrow offer query can match no offer.
+- `verified` and `datacenter` in the offer query remove many offers. A narrow offer query may match no offer.
 
 ## Other fields
 
@@ -132,7 +132,7 @@ The provider sorts the offers by `dph_total`, the cheapest first. Read [How the 
 It stops with an error if the declared resources and the query disagree.
 It warns if `CPU` is above 54.
 
-If no worker arrives, the query can match no offer. Read [Find logs and troubleshoot](troubleshoot.md).
+If no worker arrives, the offer query may match no offer. Read [Find logs and troubleshoot](troubleshoot.md).
 
 ## Use GPU images
 
@@ -201,11 +201,11 @@ provider:
 ```
 
 The value of the variable has the form `-u <user> -p <token> <registry>`. All three parts are required. For Docker Hub, the registry is `docker.io`.
-Set it in the environment or in `.env`, in the directory where you run ray-vast. The environment wins over `.env`.
+Set it in the environment or in `.env`, in the directory where you run ray-vast. The environment has priority over `.env`.
 
 The hosts that you rent can read the login, so use a read-only token. Read [The registry login goes to every host](../security.md#the-registry-login-goes-to-every-host).
 
-The token must live longer than the cluster. Read [The registry login does not renew](../reference/limits.md#the-registry-login-does-not-renew).
+The token must stay valid until the end of the cluster. Read [The registry login does not renew](../reference/limits.md#the-registry-login-does-not-renew).
 
 #### Docker Hub
 
@@ -235,7 +235,7 @@ An ECR token expires after 12 hours. Read [The registry login does not renew](..
 
 ### Image size and the pull limit
 
-A big image takes long to pull. The provider gives each candidate a pull limit. The limit comes from the image size and the download speed of the offer: `2 × size in GB × 8000 / inet_down` seconds, between 5 and 15 minutes.
+A big image takes a long time to pull. The provider gives each candidate a pull limit. The limit comes from the image size and the download speed of the offer: `2 × size in GB × 8000 / inet_down` seconds, between 5 and 15 minutes.
 `up` measures the image size on the head. You cannot set it.
 
 `up` also takes longer with a big image, because the head pulls it. In our tests, `up` took 8 to 10 minutes with the 18 GB GPU image, and 2.5 to 6.5 minutes with the CPU image.

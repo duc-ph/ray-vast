@@ -155,7 +155,7 @@ Rules:
 ray-vast attach cluster.yaml
 ```
 
-Opens an SSH shell on the EC2 host of the head, as the user `ubuntu`. Ray runs in the Docker container `ray-vast-head`. Run Ray commands in it:
+`attach` opens an SSH shell on the EC2 host of the head, as the user `ubuntu`. Ray runs in the Docker container `ray-vast-head`. Run Ray commands in it:
 
 ```bash
 sudo docker exec ray-vast-head ray status
@@ -195,7 +195,7 @@ ray-vast keeps these files on your laptop, in `~/.ray-vast/`:
 
 ## Cluster names
 
-The cluster name must match `[A-Za-z0-9][A-Za-z0-9_-]{0,39}`: 1 to 40 letters, digits, `_` and `-`, and it starts with a letter or digit.
+The cluster name must match `[A-Za-z0-9][A-Za-z0-9_-]{0,39}`. It has 1 to 40 characters: letters, digits, `_` and `-`. It starts with a letter or digit.
 
 ## Environment variables and `.env`
 
