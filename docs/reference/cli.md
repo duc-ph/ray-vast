@@ -73,7 +73,7 @@ cluster <cluster_name> is up. Head IP <head ip>.
   shell:     ray-vast attach cluster.yaml
 ```
 
-`up` prints the line of each step before the step starts. The pull and the build of the head image have a limit of 30 minutes.
+`up` prints a line before each long step: the boot of the head, the pull and build of the head image, and the start of Ray. The pull and the build of the head image have a limit of 30 minutes.
 
 `up` adds lines that start with `warning:` when they apply. They come in this order:
 
