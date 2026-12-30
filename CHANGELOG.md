@@ -11,6 +11,7 @@
 - `ray-vast down` finishes the vast cleanup also when the AWS cleanup fails. Then it reports the AWS error and exits with code 1.
 - `ray-vast down` without a vast key exits with code 1. Before, it exited with code 0.
 - The process-limit warning also counts the worker ports of a host without IPv6.
+- The container log of a worker shows why the worker cannot reach the head or vast at its start.
 
 ## 0.3.0
 

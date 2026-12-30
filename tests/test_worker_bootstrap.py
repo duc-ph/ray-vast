@@ -131,7 +131,7 @@ def test_bootloader_is_small_posix_sh_and_found_as_package_data():
 
     text = importlib.resources.files("ray_vast").joinpath("worker/bootloader.sh").read_text()
     assert text == BOOTLOADER_PATH.read_text()
-    assert len(text.encode()) < 1536
+    assert len(text.encode()) < 2048
     assert subprocess.run(["sh", "-n", str(BOOTLOADER_PATH)], check=False).returncode == 0
     assert "'" not in text.replace("-c '", "").rstrip().rstrip("'")  # one single-quoted block, so `sh -c` can carry it
 
@@ -788,6 +788,8 @@ def test_bootloader_retries_the_download_until_the_head_is_up(new_world):
     run = world.run(argv=BOOTLOADER)
     time.sleep(3)
     assert run.proc.poll() is None and world.vast.destroys == []
+    # vast shows this log also when the head is gone: without this line, nobody can see why the instance does not enroll.
+    assert "rayvast: download failed: [Errno 111] Connection refused" in run.stdout
     world.start()
     assert wait_for(lambda: world.head.bodies("A", "/enroll"), timeout=30), run.stdout
     assert world.vast.destroys == []

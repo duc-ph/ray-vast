@@ -10,9 +10,11 @@ from pathlib import Path
 
 import boto3
 
+import ray_vast
 from cluster import ADMIN_PROFILE, BIN
 from liverun import assert_ours, wait_until
 
+IAM_DIR = Path(ray_vast.__file__).parent / "iam"
 POLICY_FILE = "ray-vast-user.json"
 
 
@@ -36,7 +38,8 @@ class RestrictedUser:
         return done
 
     def reuse(self):
-        """--keep-cluster: use the user and the credentials file of an earlier run, if both still work. Returns True then."""
+        """--keep-cluster: use the user and the credentials file of an earlier run, if both still work and the user has the
+        policy of this source tree. Returns True then."""
         if not self.credentials_file.exists():
             return False
         import configparser
@@ -49,6 +52,11 @@ class RestrictedUser:
             return False
         if key_id not in keys:
             return False
+        for policy in self.iam.list_attached_user_policies(UserName=self.name)["AttachedPolicies"]:
+            version = self.iam.get_policy(PolicyArn=policy["PolicyArn"])["Policy"]["DefaultVersionId"]
+            document = self.iam.get_policy_version(PolicyArn=policy["PolicyArn"], VersionId=version)["PolicyVersion"]["Document"]
+            if document != json.loads(IAM_DIR.joinpath(POLICY_FILE).read_text()):
+                return False
         self.secret = secret
         self.session = boto3.Session(aws_access_key_id=key_id, aws_secret_access_key=secret)
         with open(self.log, "a") as f:
@@ -57,11 +65,9 @@ class RestrictedUser:
 
     def create(self):
         self.delete()  # a user of the same date left by a killed or kept run
-        import ray_vast
-        iam_dir = Path(ray_vast.__file__).parent / "iam"
         account = self.aws("sts", "get-caller-identity", "--query", "Account", "--output", "text").stdout.strip()
         policy_arn = f"arn:aws:iam::{account}:policy/{self.name}"
-        assert self.aws("iam", "create-policy", "--policy-name", self.name, "--policy-document", f"file://{iam_dir}/{POLICY_FILE}").returncode == 0
+        assert self.aws("iam", "create-policy", "--policy-name", self.name, "--policy-document", f"file://{IAM_DIR}/{POLICY_FILE}").returncode == 0
         assert self.aws("iam", "create-user", "--user-name", self.name).returncode == 0
         assert self.aws("iam", "attach-user-policy", "--user-name", self.name, "--policy-arn", policy_arn).returncode == 0
         done = self.aws("iam", "create-access-key", "--user-name", self.name, secret_output=True)
