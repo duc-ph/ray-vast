@@ -24,7 +24,7 @@ scripts/dev ship --title "..." --body-file body.md
 
 - `check` needs no Docker, no AWS key and no vast key.
 - `lint-text` (a part of `check`) finds internal test IDs, links to private repositories, and em dashes and history words in the docs.
-- `ship` rebases on `origin/main`, pushes, opens the pull request, and waits for the checks of this commit. Then it merges with squash, and removes the branch and its worktree. Without merge rights, use `ship --no-merge`. It needs push rights on this repository. From a fork, push and open the pull request with `gh`.
+- `ship` rebases on `origin/main`, runs `lint-text`, pushes, opens the pull request, and waits for the checks of this commit. Then it merges with squash, and removes the branch and its worktree. It refuses to start when the worktree has uncommitted files, or ignored files such as `.env` or `test-results/`: move them first. Without merge rights, use `ship --no-merge`. It needs push rights on this repository. From a fork, push and open the pull request with `gh`.
 
 GitHub Actions (`.github/workflows/tests.yml`) runs `ruff`, `docs`, `text` and these tests on each pull request:
 
@@ -70,19 +70,20 @@ scripts/dev live --keep-cluster tests/live/<file>       # to debug: the next run
 
 - First, a free preflight looks for old resources, the vast credit, the EC2 quota and a package that builds. A failed check stops the command.
 - Stop a run with Ctrl-C one time, and wait. The clusters end first. Do not stop a parallel `pytest -m live` run directly: pytest-xdist kills its processes before the clusters end.
-- The run also stops when the vast credit is below `--min-credit`.
+- The run also stops when the vast credit is below `--min-credit`. `--force` does not lift this limit.
 - Each test writes its record to `test-results/<UTC date>/<test name>/`. `--results-dir` changes the root.
 - Do the final run without `--keep-cluster`. That run ends the kept clusters.
+- Kept clusters of an earlier day fail the preflight. Then use `--force`.
 - Give `tests/live` or a file in it. A few `live` tests check single API calls outside a cluster: `pytest -m live tests --ignore tests/live`.
 - The private image test runs only with `RAYVAST_LIVE_PRIVATE_IMAGE=<image>` and `RAYVAST_LIVE_IMAGE_LOGIN="-u <user> -p <token> <registry>"`.
 
 To try one script on one rented machine:
 
 ```
-scripts/dev vast-run probe.py --query '{"gpu_name": {"eq": "RTX 4090"}}' --gpus 1 --max-price 0.5
+scripts/dev vast-run probe.py --query '{"gpu_name": {"eq": "RTX 4090"}, "num_gpus": {"eq": 1}}' --max-price 0.5
 ```
 
-It prints the log and exits with the exit code of the script. It destroys the rental after an error, Ctrl-C and SIGTERM. It cannot do so after SIGKILL or a power loss: then destroy the instance with the label `ray-vast-test-<date>-run-<random>` yourself. Put no secret in the script, because vast stores the command. Do not use it during `scripts/dev live`: the end of a live run destroys all instances with the test label of the day.
+It prints the whole log at the end and exits with the exit code of the script. It destroys the rental after an error, Ctrl-C and SIGTERM. It cannot do so after SIGKILL or a power loss: then destroy the instance with the label `ray-vast-test-<date>-run-<random>` yourself. Put no secret in the script, because vast stores the command. Do not use it during `scripts/dev live`: the end of a live run destroys all instances with the test label of the day.
 
 ### Before a release
 

@@ -14,15 +14,18 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 VENV_PYTHON = ROOT / ".venv" / "bin" / "python"
 CHECK_POLL_S, NO_CHECK_S, CHECKS_LIMIT_S = 10, 180, 3600
 VAST_POLL_S, VAST_API = 10, "https://console.vast.ai/api/v0"
+LATE_LISTING_S = 60  # vast can list a new instance this late
 DATE = time.strftime("%Y%m%d", time.gmtime())
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")  # a host must not control the terminal
+CACHES = re.compile(r"(^|/)(\.venv|__pycache__|\.pytest_cache|\.ruff_cache)/$")
 USER_DOCS = re.compile(r"docs/|README\.md$")
 LINT = [  # (what, pattern, the paths that it applies to); no pattern matches its own source text
     ("an internal ID", re.compile(r"\b(C\d+\.\d+(\.\d+)?|LB\d\d|R\d\d|S(?!3\b)\d\d?|F\d\d?|D[1-9])\b"), re.compile("")),
@@ -94,17 +97,13 @@ def lint_text(_args, _):
 
 def check(_args, pytest_args):
     failed = []
-    with tempfile.TemporaryDirectory() as site, ThreadPoolExecutor() as pool:
-        steps = {"ruff": ["-m", "ruff", "check", "."], "lint-text": [ROOT / "scripts" / "dev", "lint-text"],
-                 "docs": ["-m", "mkdocs", "build", "--strict", "-d", site]}
-        done = {name: pool.submit(subprocess.run, [sys.executable, *cmd], cwd=ROOT, stdout=subprocess.PIPE,
-                                  stderr=subprocess.STDOUT, text=True, check=False) for name, cmd in steps.items()}
-        for name, future in done.items():
-            print(f"== {name}: exit code {future.result().returncode}\n{future.result().stdout}", flush=True)
-            failed += [name] if future.result().returncode else []
-    print("== tests", flush=True)
-    if subprocess.run([sys.executable, "-m", "pytest", "-n", "4", *pytest_args], cwd=ROOT, check=False).returncode:
-        failed.append("tests")
+    with tempfile.TemporaryDirectory() as site:
+        for name, cmd in {"ruff": ["-m", "ruff", "check", "."], "lint-text": [str(ROOT / "scripts" / "dev"), "lint-text"],
+                          "docs": ["-m", "mkdocs", "build", "--strict", "-d", site],
+                          "tests": ["-m", "pytest", "-n", "4", *pytest_args]}.items():
+            print(f"== {name}", flush=True)
+            if subprocess.run([sys.executable, *cmd], cwd=ROOT, check=False).returncode:
+                failed.append(name)
     if failed:
         raise Stop(f"failed: {', '.join(failed)}")
     print("all checks passed")
@@ -130,14 +129,21 @@ def wait_for_checks(sha):
             raise Stop(f"not merged: {'the checks did not end' if checks else 'no check started'} for {sha}")
 
 
+def refuse_ignored_files():
+    """`git worktree remove` deletes the files that git ignores, for example a `.env` or the records of live tests."""
+    lines = out("git", "status", "--porcelain", "--ignored=matching").splitlines()
+    if ignored := [line[3:] for line in lines if line.startswith("!! ") and not CACHES.search(line[3:])]:
+        raise Stop(f"the cleanup of {ROOT} would delete files that git ignores: {', '.join(ignored)}. Move them first")
+
+
 def ship(args, _):
     branch, home = out("git", "branch", "--show-current"), main_checkout()
     if branch in ("", "main"):
         raise Stop(f"{ROOT} is on {branch or 'no branch'}: ship needs a branch that is not main")
     if out("git", "status", "--porcelain"):
         raise Stop(f"{ROOT} has uncommitted changes")
-    if not args.no_merge and home != ROOT and (ROOT / "test-results").exists():
-        raise Stop(f"ship removes the worktree: first move {ROOT / 'test-results'} (git ignores it)")
+    if not args.no_merge and home != ROOT:
+        refuse_ignored_files()
     run("git", "fetch", "origin", "main")
     try:
         run("git", "rebase", "origin/main")
@@ -146,13 +152,14 @@ def ship(args, _):
         raise Stop("the rebase on origin/main has a conflict. The rebase is aborted and the branch is as before") from None
     if out("git", "rev-list", "--count", "origin/main..HEAD") == "0":
         raise Stop(f"{branch} has no commit that is not in origin/main")
+    lint_text(args, _)  # after the push, a private text is public
     sha = out("git", "rev-parse", "HEAD")
     listing = "gh", "pr", "list", "--head", branch, "--base", "main", "--state", "open", "--json", "number,url,isCrossRepository"
     pulls = [p for p in json.loads(out(*listing)) if not p["isCrossRepository"]]
     if not pulls and not (args.title and args.body_file):
         raise Stop("there is no pull request yet: give --title and --body-file")
     body = args.body_file and Path(args.body_file).resolve(strict=True)
-    run("git", "push", "--force-with-lease", "origin", f"HEAD:refs/heads/{branch}")
+    run("git", "push", "--force-with-lease", "--force-if-includes", "origin", f"HEAD:refs/heads/{branch}")
     if pulls:
         pull = pulls[0]["url"]
     else:
@@ -178,6 +185,7 @@ def ship(args, _):
         else:
             print(f"{home} is not on a clean main: its main is not updated")
         if home != ROOT:
+            refuse_ignored_files()  # again: the wait for the checks was long
             run("git", "worktree", "remove", ROOT, cwd=home)  # git refuses when files are not committed
         if out("git", "rev-parse", f"refs/heads/{branch}", cwd=home) != sha:
             raise Stop(f"the local branch {branch} has new commits, so it stays")
@@ -187,46 +195,40 @@ def ship(args, _):
 
 
 def say(text):
-    """Print. A closed terminal or pipe must not stop the destroy of a rental."""
+    """Print. A closed terminal or pipe must not stop the end of what costs money."""
     try:
         print(text, flush=True)
-    except OSError:
+    except (OSError, ValueError):  # ValueError: a character that the terminal cannot show
         pass
 
 
-def follow(client, instance, marker, log, deadline):
-    """Print the new container log until the marker line. Return the exit code of the script."""
+def follow(client, instance, marker, path, deadline):
+    """Wait for the marker line in the container log, and return the exit code of the script. `path` gets the newest log."""
     import requests
 
     from ray_vast.vast_api import VastError
-    started, seen, status = time.monotonic(), "", None
+    started, status = time.monotonic(), None
     while time.monotonic() < deadline:
         time.sleep(VAST_POLL_S)
         try:
             info = next((i for i in client.list_instances() if i["id"] == instance), None)
-            if info is None and time.monotonic() - started > 60:  # vast can list a new instance late
+            if info is None and time.monotonic() - started > LATE_LISTING_S:
                 raise Stop(f"vast does not list the instance {instance}: the rental ended before the script")
             info = info or {}
-            if (info.get("actual_status"), info.get("status_msg")) != status:
-                status = info.get("actual_status"), info.get("status_msg")
-                say(f"-- vast: {status[0]}: {str(status[1]).strip()[:200]}")
+            new = info.get("actual_status"), CONTROL.sub("", str(info.get("status_msg") or "")).strip()[:200]
+            if new != status:
+                status = new
+                say(f"-- vast: {status[0]}: {status[1]}")
             if status[0] in ("running", "exited"):
                 answer = client._request("PUT", f"/instances/request_logs/{instance}/", json={"tail": "20000"})
-                page = requests.get(answer.json()["result_url"], timeout=30) if answer else None  # 403 or 404: not uploaded yet
-                text = page.content.decode(errors="replace") if page is not None and page.ok else ""
-                if text.startswith(seen):
-                    new = text[len(seen):]
-                else:  # an older copy, or a long log without its first lines: then the text after the last printed text
-                    new = "" if seen.startswith(text) else text.split(seen[-500:])[-1]
-                if new:
-                    seen = text
-                    log.write(new)
-                    log.flush()
-                    say(new.rstrip("\n"))
-                if match := re.search(rf"^{marker} (\d+)\s*$", seen, re.MULTILINE):
-                    return int(match.group(1))
-            if status[0] in ("exited", "error", "failed", "offline") or str(status[1] or "").lower().startswith("error"):
-                raise Stop(f"the container failed: {status[0]}: {str(status[1])[:200]}")
+                page = requests.get(answer.json()["result_url"], timeout=30) if answer else None
+                if page is not None and page.ok:  # else vast has not uploaded the log yet
+                    text = CONTROL.sub("", page.content.decode(errors="replace"))
+                    path.write_text(text, encoding="utf-8")
+                    if match := re.search(rf"^{marker} (\d+)\s*$", text, re.MULTILINE):
+                        return int(match.group(1))
+            if status[0] in ("exited", "error", "failed", "offline") or status[1].lower().startswith("error"):
+                raise Stop(f"the container failed: {status[0]}: {status[1]}")
         except (VastError, requests.RequestException, KeyError) as e:
             say(f"-- vast: {e if isinstance(e, VastError) else type(e).__name__} (the next poll tries again)")
     raise Stop("the script did not end before --timeout")
@@ -236,7 +238,7 @@ def destroy_all(client, label, instance):
     """Destroy the rental, and list the label until 0 are left."""
     say(f"-- destroying the rental {label}")
     # A create that failed can still have rented, and vast can list that rental late: then one empty list is no proof.
-    empty, deadline = 0, time.monotonic() + 900
+    empty_since, deadline = None, time.monotonic() + 900
     while time.monotonic() < deadline:
         try:
             if instance:
@@ -244,9 +246,9 @@ def destroy_all(client, label, instance):
             left = [i["id"] for i in client.list_instances() if i.get("label") == label]
             for found in left:
                 client.destroy_instance(found)
-            empty = 0 if left else empty + 1
+            empty_since = None if left else empty_since or time.monotonic()
             say(f"-- {len(left)} instance(s) with the label {label} left")
-            if empty >= (1 if instance else 4):
+            if not left and time.monotonic() - empty_since >= (0 if instance else LATE_LISTING_S):
                 return
         except Exception as e:  # noqa: BLE001 - the loop must go on until the rental is gone
             say(f"-- the destroy failed, trying again: {e}")
@@ -263,8 +265,6 @@ def vast_run(args, _):
     if len(source) > 90_000:
         raise Stop(f"{args.script} is too large for a container command (limit 90 kB)")
     query = {"rentable": {"eq": True}, **(json.loads(args.query) if args.query else {"machine_id": {"eq": args.machine}})}
-    if args.gpus is not None:
-        query["num_gpus"] = {"eq": args.gpus}
     client = VastClient(_read_vast_key(), base_url=VAST_API)
     offers = [o for o in client.search_offers(query) if args.max_price is None or o["dph_total"] <= args.max_price]
     if not offers:
@@ -272,7 +272,7 @@ def vast_run(args, _):
     offer = min(offers, key=lambda o: o["dph_total"])
     label = f"ray-vast-test-{DATE}-run-{secrets.token_hex(4)}"
     marker = f"{label} exit code"
-    python = args.script.endswith(".py") or b"python" in source.split(b"\n")[0]
+    python = args.script.endswith(".py") or (source.startswith(b"#!") and b"python" in source.split(b"\n")[0])
     # vast starts an ended container again. So the command sleeps at the end, and a second start does not run the script.
     command = (f"if [ -e /tmp/dev-run ]; then echo 'the container restarted before the end of the script'; code=1; else "
                f"echo {base64.b64encode(source).decode()} | base64 -d > /tmp/dev-run; "
@@ -281,25 +281,32 @@ def vast_run(args, _):
         f"at most about ${offer['dph_total'] * args.timeout / 60:.2f} in {args.timeout} min")
     path = Path(tempfile.gettempdir()) / f"{label}.log"
     stops = signal.SIGINT, signal.SIGTERM, signal.SIGHUP
+
+    def ignore_stops():  # a second signal must not stop the destroy
+        for s in stops:
+            signal.signal(s, signal.SIG_IGN)
+
+    def stop(number, _frame):
+        ignore_stops()
+        sys.exit(128 + number)
+
     for s in stops:
-        signal.signal(s, lambda number, _frame: sys.exit(128 + number))
+        signal.signal(s, stop)
     instance, started = None, time.monotonic()
-    with open(path, "w") as log:
+    try:
+        signal.pthread_sigmask(signal.SIG_BLOCK, stops)  # a stop waits until the ID of the rental is known
         try:
-            signal.pthread_sigmask(signal.SIG_BLOCK, stops)  # a stop waits until the ID of the rental is known
-            try:
-                instance = client.create_instance(offer["id"], args.image, {}, ["sh", "-c", command], label, args.disk, identity_ports=0)
-            finally:
-                signal.pthread_sigmask(signal.SIG_UNBLOCK, stops)
-            say(f"-- instance {instance}, label {label}, log {path}")
-            code = follow(client, instance, marker, log, started + args.timeout * 60)
+            instance = client.create_instance(offer["id"], args.image, {}, ["sh", "-c", command], label, args.disk, identity_ports=0)
         finally:
-            for s in stops:
-                signal.signal(s, signal.SIG_IGN)  # a second Ctrl-C must not stop the destroy
-            destroy_all(client, label, instance)
-            hours = (time.monotonic() - started) / 3600
-            say(f"-- {hours * 60:.1f} min, about ${hours * offer['dph_total']:.3f} without traffic; log {path}")
-    return code
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, stops)
+        say(f"-- instance {instance}, label {label}, log {path}")
+        return follow(client, instance, marker, path, started + args.timeout * 60)
+    finally:
+        ignore_stops()
+        destroy_all(client, label, instance)
+        hours = (time.monotonic() - started) / 3600
+        say(path.read_text(encoding="utf-8") if path.exists() else "-- no log")
+        say(f"-- {hours * 60:.1f} min, about ${hours * offer['dph_total']:.3f} without traffic; log {path}")
 
 
 def preflight(cluster, min_credit):
@@ -323,7 +330,8 @@ def preflight(cluster, min_credit):
 
     def credit():
         left = cluster.credit_sample()["credit"]
-        return left >= min_credit, f"${left:.2f} (limit ${min_credit:.2f})"
+        return left >= min_credit, (f"${left:.2f}, limit ${min_credit:.2f}" + (
+            "" if left >= min_credit else ". Give a lower --min-credit: --force does not lift this limit"))
 
     def quota():
         limit = session.client("service-quotas").get_service_quota(ServiceCode="ec2", QuotaCode="L-1216C47A")["Quota"]["Value"]
@@ -354,10 +362,9 @@ def preflight(cluster, min_credit):
 def interrupt(controller):
     """Stop a pytest run so that its teardowns run. The controller of pytest-xdist kills its workers some seconds after
     its own SIGINT, before a cluster can end. So only the workers get the signal; then the controller waits for them."""
-    children = Path(f"/proc/{controller}/task/{controller}/children").read_text().split()
-    workers = [int(c) for c in children if b"exec(eval(sys.stdin.readline()))" in Path(f"/proc/{c}/cmdline").read_bytes()]
-    for pid in workers or [controller]:
-        os.kill(pid, signal.SIGINT)
+    workers = subprocess.run(["pgrep", "-P", str(controller), "-f", r"eval\(sys\.stdin\.readline"], capture_output=True, text=True,
+                             check=False).stdout.split()
+    subprocess.run(["kill", "-INT", *(workers or [str(controller)])], check=False)
 
 
 def live(args, pytest_args):
@@ -372,7 +379,11 @@ def live(args, pytest_args):
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(s, lambda number, _frame: stops.append(signal.Signals(number).name))
     run_ = subprocess.Popen([sys.executable, "-m", "pytest", "-m", "live", "-n", "5", "--results-dir", str(results), *target, *pytest_args],
-                            cwd=ROOT, start_new_session=True)  # a Ctrl-C of the terminal reaches only this process
+                            cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
+                            start_new_session=True)  # a Ctrl-C of the terminal reaches only this process
+    # Through `say`: a closed pipe (`dev live | tee log`, then Ctrl-C) must not reach pytest, because its teardowns must run.
+    output = threading.Thread(target=lambda: [say(line.rstrip("\n")) for line in run_.stdout], daemon=True)
+    output.start()
     stopped, next_credit = False, time.monotonic() + 60
     while run_.poll() is None:
         time.sleep(1)
@@ -382,11 +393,12 @@ def live(args, pytest_args):
                 credit = cluster.credit_sample()["credit"]
                 stops += [f"the vast credit is ${credit:.2f}"] if credit < args.min_credit else []
             except Exception as e:  # noqa: BLE001 - one failed sample must not stop the run
-                print(f"dev live: no credit sample: {type(e).__name__}", flush=True)
+                say(f"dev live: no credit sample: {type(e).__name__}")
         if stops and not stopped:
             stopped = True
-            print(f"dev live: {stops[0]}: stopping the run. The teardowns run now, wait for them", flush=True)
+            say(f"dev live: {stops[0]}: stopping the run. The teardowns run now, wait for them")
             interrupt(run_.pid)
+    output.join(timeout=10)
     summary = subprocess.run([sys.executable, "tests/live/summarize.py", "--results-dir", str(results), day], cwd=ROOT, check=False).returncode
     if stopped or run_.returncode or summary:
         raise Stop(f"{f'stopped ({stops[0]}); ' if stopped else ''}pytest exit code {run_.returncode}, summary exit code {summary}")
@@ -414,7 +426,7 @@ COMMANDS = [  # (function, help, takes pytest args, arguments)
     (ship, "rebase, push, open the pull request, wait for its checks, merge, clean up", False, [
         ("--title", {}), ("--body-file", {}), ("--no-merge", {"action": "store_true", "help": "stop after the checks"})]),
     (vast_run, "run a bash or Python script on a rented vast machine, then destroy the rental (costs money)", False, [
-        ("script", {}), ("--machine", {"type": int}), ("--query", {"help": "a vast offer query (JSON)"}), ("--gpus", {"type": int}),
+        ("script", {}), ("--machine", {"type": int}), ("--query", {"help": "a vast offer query (JSON)"}),
         ("--image", {"default": "rayproject/ray:2.59.0-py311-cpu"}), ("--disk", {"type": int, "default": 20, "help": "GB"}),
         ("--timeout", {"type": float, "default": 30, "help": "minutes, with the image pull"}),
         ("--max-price", {"type": float, "help": "$/h"})]),

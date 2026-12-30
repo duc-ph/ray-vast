@@ -73,7 +73,9 @@ elif args[0] == "api":
     sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
     check = {{"name": "fast", "status": "completed", "html_url": "https://example.com/job/1", "conclusion": plan["conclusion"],
              "head_sha": "0" * 40 if plan.get("other_commit") else sha}}
-    print(json.dumps({{"check_runs": [check] if plan["conclusion"] else [], "workflow_runs": []}}))
+    more = [{{**check, **plan["check"]}}] if "check" in plan else []
+    runs = [{{**check, **plan["workflow"]}}] if "workflow" in plan else []
+    print(json.dumps({{"check_runs": [check, *more] if plan["conclusion"] else [], "workflow_runs": runs}}))
 elif args[:2] == ["pr", "merge"]:
     if "new_file" in plan:
         pathlib.Path(plan["new_file"]).write_text("work")
@@ -89,7 +91,8 @@ def ship(dev, tmp_path, monkeypatch):
     (tmp_path / "bin" / "gh").write_text(FAKE_GH.format(python=sys.executable))
     (tmp_path / "bin" / "gh").chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}:{os.environ['PATH']}")
-    dev.CHECK_POLL_S, dev.NO_CHECK_S = 0.05, 0.1
+    (tmp_path / "bin" / "calls").touch()
+    dev.CHECK_POLL_S, dev.NO_CHECK_S, dev.CHECKS_LIMIT_S = 0.05, 0.1, 0.1
     (tmp_path / "body.md").write_text("body")
     (dev.ROOT / "change.txt").write_text("change")
     git(dev.ROOT, "add", ".")
@@ -104,7 +107,10 @@ def ship(dev, tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("plan", [{"conclusion": "failure"}, {"conclusion": "cancelled"}, {"conclusion": None},
-                                  {"conclusion": "success", "other_commit": True}], ids=["failed", "cancelled", "missing", "other-commit"])
+                                  {"conclusion": "success", "other_commit": True},
+                                  {"conclusion": "success", "check": {"status": "in_progress", "conclusion": None}},
+                                  {"conclusion": "success", "workflow": {"conclusion": "failure"}}],
+                         ids=["failed", "cancelled", "missing", "other-commit", "one-pending", "workflow-failed"])
 def test_ship_does_not_merge_without_passed_checks_of_this_commit(dev, ship, capsys, plan):
     """Failure: ship merges a commit that no check has passed."""
     assert ship(**plan) == (1, [])
@@ -122,12 +128,55 @@ def test_ship_merges_the_checked_commit_and_removes_only_what_is_merged(dev, shi
     assert git(tmp_path / "main", "ls-remote", "--heads", "origin", "change") == ""
 
 
+@pytest.mark.parametrize(("path", "text", "commit"), [("notes.txt", "work", False), (".env", "KEY=1", False), ("a.py", "# LB" + "06", True)],
+                         ids=["not-committed", "ignored", "private-text"])
+def test_ship_stops_before_the_push(dev, ship, path, text, commit):
+    """Failure: the cleanup deletes the only copy of a file, or a private text becomes public with the push."""
+    (Path(git(dev.ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "info" / "exclude").write_text(".env\n")
+    (dev.ROOT / path).write_text(text)
+    if commit:
+        git(dev.ROOT, "add", ".")
+        git(dev.ROOT, "commit", "-q", "-m", "more")
+    assert ship(conclusion="success") == (1, [])
+    assert (dev.ROOT / path).read_text() == text
+    assert git(dev.ROOT, "ls-remote", "--heads", "origin", "change") == ""
+
+
+def test_ship_does_not_overwrite_a_push_of_someone_else(dev, ship, tmp_path):
+    """Failure: the push deletes the commits of another person, also when a fetch has already shown them to git."""
+    git(tmp_path, "clone", "-q", "origin.git", "other")
+    git(tmp_path / "other", "commit", "-q", "--allow-empty", "-m", "theirs")
+    git(tmp_path / "other", "push", "-q", "origin", "HEAD:change")
+    git(dev.ROOT, "fetch", "-q", "origin")
+    assert ship(conclusion="success") == (1, [])
+    assert git(dev.ROOT, "ls-remote", "origin", "change").split()[0] == git(tmp_path / "other", "rev-parse", "HEAD")
+
+
 def test_ship_keeps_a_worktree_with_files_that_are_not_committed(dev, ship, tmp_path):
     """Failure: the cleanup deletes work that someone wrote while ship waited for the checks."""
     code, merges = ship(conclusion="success", new_file=str(dev.ROOT / "notes.txt"))
     assert (code, len(merges)) == (1, 1)
     assert (dev.ROOT / "notes.txt").read_text() == "work"
     assert git(tmp_path / "main", "branch", "--list", "change")
+
+
+# --- check and live --------------------------------------------------------------------------------------------------
+
+def test_check_fails_when_the_tests_fail(dev, monkeypatch):
+    """Failure: a change with failed tests looks ready to ship."""
+    monkeypatch.setattr(dev.subprocess, "run", lambda cmd, **_: subprocess.CompletedProcess(cmd, int("pytest" in cmd)))
+    assert dev.main(["check"]) == 1
+
+
+def test_live_does_not_start_after_a_failed_preflight(dev, monkeypatch):
+    """Failure: a run rents machines while the account has leftovers or no credit."""
+    started = []
+    monkeypatch.setitem(sys.modules, "cluster", type(sys)("cluster"))
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(dev, "preflight", lambda *_: ["vast credit"])
+    monkeypatch.setattr(dev.subprocess, "Popen", lambda *args, **_: started.append(args))
+    assert dev.main(["live"]) == 1
+    assert started == []
 
 
 # --- vast-run --------------------------------------------------------------------------------------------------------
@@ -167,6 +216,10 @@ class FakeVast(http.server.BaseHTTPRequestHandler):
         self.answer({"instances": [{"id": 77, "label": vast.label, "actual_status": vast.status}] if rented else []})
 
     def do_DELETE(self):
+        if self.server.failed_destroys:
+            self.server.failed_destroys -= 1
+            self.answer({"success": False})
+            return
         self.server.destroyed = self.server.destroyed or self.path == "/instances/77/"
         self.answer({"success": True})
 
@@ -175,6 +228,7 @@ class FakeVast(http.server.BaseHTTPRequestHandler):
 def vast():
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeVast)
     server.label, server.destroyed, server.status, server.create_status, server.exit_code, server.late = None, False, "running", 200, None, 0
+    server.failed_destroys = 0
     server.log_requested = threading.Event()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     yield server
@@ -187,13 +241,13 @@ def vast_run(vast, tmp_path):
     """`vast_run(**setup)` starts `dev vast-run` as a process (a real signal must reach it), against the fake vast API."""
     (tmp_path / "job.sh").write_text("echo hello\n")
     code = (f"import importlib.machinery as m, sys; dev = m.SourceFileLoader('dev_script', {str(DEV)!r}).load_module(); "
-            f"dev.VAST_API, dev.VAST_POLL_S = 'http://127.0.0.1:{vast.server_port}', 0.1; "
-            f"sys.exit(dev.main(['vast-run', {str(tmp_path / 'job.sh')!r}, '--machine', '1']))")
+            f"dev.VAST_API, dev.VAST_POLL_S, dev.LATE_LISTING_S = 'http://127.0.0.1:{vast.server_port}', 0.1, 1; "
+            f"sys.exit(dev.main(['vast-run', {str(tmp_path / 'job.sh')!r}, '--machine', '1', *sys.argv[1:]]))")
     started = []
 
-    def vast_run(**setup):
+    def vast_run(*options, **setup):
         vars(vast).update(setup)
-        started.append(subprocess.Popen([sys.executable, "-c", code], env={**os.environ, "VAST_API_KEY": "k", "TMPDIR": str(tmp_path)},
+        started.append(subprocess.Popen([sys.executable, "-c", code, *options], env={**os.environ, "VAST_API_KEY": "k", "TMPDIR": str(tmp_path)},
                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True))
         return started[0]
     yield vast_run
@@ -203,23 +257,26 @@ def vast_run(vast, tmp_path):
             proc.wait()
 
 
-@pytest.mark.parametrize(("setup", "code"), [({"exit_code": 3}, 3), ({"status": "exited"}, 1), ({"create_status": 500}, 1)],
-                         ids=["script-ends", "container-fails", "create-fails-but-rents"])
-def test_vast_run_destroys_the_rental_and_reports_the_failure(vast, vast_run, setup, code):
-    """Failure: a rental runs on and costs money after its script, its container or its create call failed."""
-    proc = vast_run(**setup)
+@pytest.mark.parametrize(("options", "setup", "code"), [
+    ([], {"exit_code": 3}, 3), ([], {"status": "exited"}, 1), ([], {"create_status": 500}, 1), (["--timeout", "0.02"], {"failed_destroys": 2}, 1),
+], ids=["script-ends", "container-fails", "create-fails-but-rents", "timeout-and-failed-destroys"])
+def test_vast_run_destroys_the_rental_and_reports_the_failure(vast, vast_run, options, setup, code):
+    """Failure: a rental runs on and costs money after its script, its container or its create call failed, or the log is lost."""
+    proc = vast_run(*options, **setup)
     output, _ = proc.communicate(timeout=30)
     assert (vast.destroyed, proc.returncode) == (True, code), output
     assert "\n-- 0 instance(s)" in output
+    assert ("\nhello\n" in output) == ("create_status" not in setup)
 
 
 @pytest.mark.parametrize("number", [signal.SIGINT, signal.SIGTERM])
 def test_vast_run_destroys_the_rental_after_a_stop(vast, vast_run, number):
-    """Failure: Ctrl-C or a kill (also a second one, during the destroy) leaves a rental that costs money."""
+    """Failure: Ctrl-C or a kill (also with a SIGHUP at the same time, or during the destroy) leaves a rental that costs money."""
     proc = vast_run()
     assert vast.log_requested.wait(20)
-    proc.send_signal(number)
+    for sent in (signal.SIGSTOP, number, signal.SIGHUP, signal.SIGCONT):  # the two signals arrive together
+        proc.send_signal(sent)
     time.sleep(0.05)
     proc.send_signal(number)
     output, _ = proc.communicate(timeout=30)
-    assert (vast.destroyed, proc.returncode) == (True, 128 + number), output
+    assert (vast.destroyed, proc.returncode) == (True, 128 + min(number, signal.SIGHUP)), output
