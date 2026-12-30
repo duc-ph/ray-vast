@@ -195,8 +195,8 @@ class LibrariesCluster(Cluster):
         names of the false ones (problems for liverun.end_cluster)."""
         checks = []
         if done is not None:
-            destroyed = re.search(r"destroyed (\d+) vast instance\(s\)", done.stdout)
-            checks.append(("down while a worker runs: `destroyed N vast instance(s)` with N >= 1 (the CLI reference)",
+            destroyed = re.search(r"asked vast to destroy (\d+) instance\(s\)", done.stdout)
+            checks.append(("down while a worker runs: `asked vast to destroy N instance(s)` with N >= 1 (the CLI reference)",
                            destroyed is not None and int(destroyed.group(1)) >= 1, destroyed.group(0) if destroyed else None))
         if self._s3 is not None:
             s3 = self._s3
