@@ -33,6 +33,8 @@ def http_status(url, headers=None, timeout=10):
 def listen_addresses(port):
     found = set()
     for name in ("/proc/net/tcp", "/proc/net/tcp6"):
+        if not Path(name).exists():  # a host without IPv6 has no tcp6
+            continue
         for line in Path(name).read_text().splitlines()[1:]:
             local, state = line.split()[1], line.split()[3]
             address, hexport = local.rsplit(":", 1)

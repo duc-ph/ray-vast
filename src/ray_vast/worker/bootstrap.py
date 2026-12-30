@@ -497,11 +497,15 @@ def main():
                 try:
                     taken = set()
                     for table in ("/proc/net/tcp", "/proc/net/tcp6"):
-                        with open(table) as f:
-                            for row in f.read().splitlines()[1:]:
-                                fields = row.split()
-                                if fields[3] != "07":
-                                    taken.add(int(fields[1].rsplit(":", 1)[1], 16))
+                        try:
+                            with open(table) as f:
+                                rows = f.read().splitlines()[1:]
+                        except FileNotFoundError:  # a host without IPv6 has no tcp6
+                            continue
+                        for row in rows:
+                            fields = row.split()
+                            if fields[3] != "07":
+                                taken.add(int(fields[1].rsplit(":", 1)[1], 16))
                     beat["ports_in_use"] = len(taken & set(worker_ports))
                 except (OSError, ValueError, IndexError):
                     pass

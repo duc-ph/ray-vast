@@ -274,6 +274,23 @@ def test_a_worker_port_that_an_outbound_connection_uses_or_left_in_time_wait_cou
 
 
 @pytest.mark.slow
+def test_a_host_without_ipv6_still_counts_the_worker_ports_in_use(world, tmp_path, monkeypatch):
+    """The kernel of such a host has no /proc/net/tcp6. Here a copy of the bootstrap runs with an `open` that does not find it."""
+    copy = tmp_path / "bootstrap.py"
+    copy.write_text("""
+def open(file, *args, _open=open, **kwargs):
+    if file == "/proc/net/tcp6":
+        raise FileNotFoundError(2, "No such file or directory", file)
+    return _open(file, *args, **kwargs)
+""" + Path(BOOTSTRAP_PATH).read_text())
+    monkeypatch.setattr(sys.modules[__name__], "BOOTSTRAP_PATH", copy)
+    cgroup = cgroup_dir(tmp_path, "v2", "1280\n")
+    run = world.run(RAYVAST_CGROUP_DIR=str(cgroup), FAKE_RAY_LISTEN_WORKER_PORTS="3")  # 1 on IPv6, 2 on IPv4
+    assert wait_for(lambda: len(world.head.bodies("B", "/heartbeat")) >= 2), run.stdout
+    assert world.head.bodies("B", "/heartbeat")[-1]["ports_in_use"] == 2
+
+
+@pytest.mark.slow
 @pytest.mark.parametrize("layout", ["v2", "v1"])
 def test_a_pids_limit_gives_fewer_worker_ports_and_the_heartbeat_reports_the_limit(world, tmp_path, layout):
     # cgroup v2 can also write a `max.imposed` line; only the `max` line counts the refusals.
