@@ -5,6 +5,8 @@
 - Workers with Python 3.13 can connect to the head. The cluster certificates now pass the strict checks of Python 3.13. An existing cluster keeps its old certificates. To get new certificates, run `ray-vast down` and then `ray-vast up`.
 - `ray-vast dashboard` prints the command that shows the token for the browser.
 - `ray-vast up` prints a line before each long step: the boot of the head, the pull and build of the head image, and the start of Ray. The first line says that the head image installs ray-vast.
+- `ray-vast down` cleans AWS also when the vast API fails. Then it says that the vast cleanup failed, and it exits with code 1. It also destroys an instance that the head rents while it shuts down.
+- `ray-vast down` without a vast key exits with code 1. Before, it exited with code 0.
 
 ## 0.3.0
 

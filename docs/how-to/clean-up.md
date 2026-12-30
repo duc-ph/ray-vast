@@ -22,6 +22,8 @@ The steps of `down` are in [CLI](../reference/cli.md#ray-vast-down).
 
 `down` lists what is left and exits with code 1. Most leftovers are slow AWS or vast deletes. Run `down` again.
 
+If the vast API fails, `down` cleans AWS only. The last line starts with `vast cleanup failed` and gives the reason. `HTTP 401` means that the vast key is wrong. Correct `VAST_API_KEY`, and run `down` again.
+
 ## 3. Remove the leftovers by hand
 
 If something is still left after the second `down`, remove it by hand. Check each resource in this table:
@@ -41,7 +43,7 @@ To destroy a vast instance, run `vastai destroy instance <instance id>`.
 
 ## `down` without a vast key
 
-Without a vast key, `down` cleans AWS only. It prints a warning that it did not sweep the vast instances. It exits with code 0.
+Without a vast key, `down` cleans AWS only. It prints a warning that it did not sweep the vast instances. It exits with code 1, because an instance can still run and cost money.
 Then do one of these steps:
 
 - Put `VAST_API_KEY` in `.env`, and run `down` again.

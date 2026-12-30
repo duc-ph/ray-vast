@@ -10,7 +10,8 @@ Decisions:
 - The derived image gets ray-vast from, in this order: `--wheel FILE` (copied to the head); the source tree, when
   the CLI runs from a git checkout (`python -m build` on the laptop, for development); else `ray-vast==<this CLI's
   version>` from PyPI. Without `--wheel`, the head runs the same code as the CLI.
-- `down` terminates the head first, so its autoscaler cannot rent new workers while the vast sweep runs.
+- `down` terminates the head first and sweeps vast at once, because each instance costs money. The head can still rent
+  while it shuts down, so `down` sweeps again when the head is terminated.
 """
 import json
 import os
@@ -31,7 +32,7 @@ import yaml
 from . import __version__
 from . import config as config_module
 from .aws_sg import ec2_client_config
-from .vast_api import VastClient, label, sweep
+from .vast_api import VastClient, VastError, label, sweep
 
 TAG_KEY = "ray-vast-cluster"
 SECURITY_GROUPS = 5
@@ -339,11 +340,30 @@ def up(config_path, raw_config, session, ssh, *, wheel=None, vast_key, operator_
 
 
 def down(cluster, region, session, vast, state_dir, sleep=time.sleep, out=print):
-    """Remove everything of the cluster. Returns the list of what is left (empty on success). `vast` is None without a vast key."""
+    """Remove everything of the cluster. Returns the list of what is left or not checked (empty on success).
+    `vast` is None without a vast key."""
     name = f"ray-vast-{cluster}"
     ec2, iam = _clients(session, region)
 
-    # Terminate the head first: its autoscaler cannot rent new workers during the sweep.
+    def list_vast():
+        """The vast instances of the cluster. Raises only VastError."""
+        try:
+            return [i for i in vast.list_instances() if i.get("label") == label(cluster)]
+        except (ValueError, KeyError, TypeError) as e:  # the answer is not the expected JSON, or the key is not valid in a header
+            raise VastError(f"unexpected {type(e).__name__}") from None
+
+    def sweep_vast():
+        try:
+            for _ in range(60 if vast else 0):  # list again until vast lists none (a destroy can show late)
+                found = sweep(vast, list_vast(), cluster)
+                if not found:
+                    break
+                out(f"destroyed {len(found)} vast instance(s)")
+                sleep(5)
+        except VastError:
+            pass  # AWS is still cleaned up; the check at the end reports the problem
+
+    # Terminate the head first: its autoscaler stops soon after, so the sweep can reach an empty list.
     head_ids = [i["InstanceId"] for i in _head_instances(ec2, cluster)]
     if head_ids:
         ec2.terminate_instances(InstanceIds=head_ids)
@@ -352,15 +372,10 @@ def down(cluster, region, session, vast, state_dir, sleep=time.sleep, out=print)
     if vast is None:
         out(f"warning: no vast key, so vast instances were not swept. Put VAST_API_KEY in .env and run `ray-vast down` again, or list "
             f"them with `vastai show instances` and destroy those with label {label(cluster)} (`vastai destroy instance ID`).")
-    for _ in range(60 if vast else 0):  # list again until vast lists none (a destroy can show late)
-        found = sweep(vast, vast.list_instances(), cluster)
-        if not found:
-            break
-        out(f"destroyed {len(found)} vast instance(s)")
-        sleep(5)
-
+    sweep_vast()  # before the wait: it stops the cost early
     if head_ids:
         ec2.get_waiter("instance_terminated").wait(InstanceIds=head_ids)
+        sweep_vast()  # the head can rent an instance while it shuts down
 
     for group in _our_groups(ec2, cluster):
         for attempt in range(60):  # the network interface of the head can outlive the instance for a while
@@ -396,7 +411,12 @@ def down(cluster, region, session, vast, state_dir, sleep=time.sleep, out=print)
         path.unlink(missing_ok=True)
     shutil.rmtree(Path(state_dir) / cluster, ignore_errors=True)
 
-    left = [f"vast instance {i['id']}" for i in vast.list_instances() if i.get("label") == label(cluster)] if vast else []
+    vast_error = None
+    try:
+        left = [f"vast instance {i['id']}" for i in list_vast()] if vast else ["vast instances (not checked)"]
+    except VastError as e:
+        left = ["vast instances (not checked)"]
+        vast_error = f"HTTP {e.status}" if e.status else e  # not the body of the answer: it can be long, and vast wrote it
     left += [f"EC2 instance {i['InstanceId']}" for i in _head_instances(ec2, cluster)]
     left += [f"security group {g['GroupId']}" for g in _our_groups(ec2, cluster)]
     left += [f"key pair {p['KeyName']}" for p in _our_key_pairs(ec2, cluster)]
@@ -408,6 +428,9 @@ def down(cluster, region, session, vast, state_dir, sleep=time.sleep, out=print)
         except iam.exceptions.NoSuchEntityException:
             pass
     out("left: " + (", ".join(left) if left else "nothing"))
+    if vast_error:
+        out(f"vast cleanup failed ({vast_error}), so vast instances can still run and cost money. "
+            f"Check VAST_API_KEY, then run `ray-vast down` again.")
     return left
 
 
@@ -485,7 +508,7 @@ def run(args):
             try:
                 vast = VastClient(_read_vast_key())
             except CliError:
-                vast = None  # `down` warns that the vast instances were not swept; AWS is still cleaned up
+                vast = None  # `down` cleans AWS, warns that the vast instances were not swept, and reports them as not checked
             left = down(cluster, region, session, vast, state_dir)
             return 1 if left else 0
         else:

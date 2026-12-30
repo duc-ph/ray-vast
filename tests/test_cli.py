@@ -1,4 +1,5 @@
 import copy
+import http.server
 import importlib.metadata
 import itertools
 import json
@@ -7,6 +8,7 @@ import select
 import shlex
 import subprocess
 import sys
+import threading
 import urllib.parse
 from pathlib import Path
 
@@ -19,7 +21,7 @@ from botocore.awsrequest import AWSResponse
 from moto import mock_aws
 
 from ray_vast import cli, commands
-from ray_vast.vast_api import VastError
+from ray_vast.vast_api import VastClient, VastError
 
 CLUSTER = "rvtest-ab12"
 REGION = "us-west-2"
@@ -374,7 +376,7 @@ def test_down_without_a_vast_key_still_cleans_aws_and_warns(aws, cluster_yaml, w
     run_up(aws, cluster_yaml, wheel, tmp_path)
     messages = []
     left = commands.down(CLUSTER, REGION, aws, None, tmp_path / "state", sleep=lambda s: None, out=messages.append)
-    assert left == [] and what_is_left(aws, FakeVast()) == []
+    assert left == ["vast instances (not checked)"] and what_is_left(aws, FakeVast()) == []
     warning = [m for m in messages if "vast" in m and "not swept" in m]
     assert warning and "vastai" in warning[0] and f"ray-vast:{CLUSTER}" in warning[0]
 
@@ -707,11 +709,11 @@ def test_main_attach_and_dashboard_without_a_running_head_exit_1(aws, home, clus
     assert f"no running head for cluster {CLUSTER}" in capsys.readouterr().err
 
 
-def test_main_down_without_a_vast_key_cleans_aws_warns_and_exits_0(running_cluster, aws, home, cluster_yaml, monkeypatch, capsys):
+def test_main_down_without_a_vast_key_cleans_aws_warns_and_exits_1(running_cluster, aws, home, cluster_yaml, monkeypatch, capsys):
     monkeypatch.delenv("VAST_API_KEY")
-    assert cli.main(["down", str(cluster_yaml)]) == 0  # needs no SSH key either
+    assert cli.main(["down", str(cluster_yaml)]) == 1  # needs no SSH key either
     out = capsys.readouterr().out
-    assert "not swept" in out and "left: nothing" in out
+    assert "not swept" in out and out.endswith("left: vast instances (not checked)\n")
     assert what_is_left(aws, FakeVast()) == []
 
 
@@ -857,6 +859,15 @@ def test_down_sweeps_again_until_vast_lists_no_instance_of_the_cluster(aws, tmp_
     assert left == [] and [i["id"] for i in vast.instances] == [3] and len(sleeps) == 2
 
 
+def test_down_destroys_an_instance_that_the_head_rented_while_it_shut_down(aws, cluster_yaml, wheel, tmp_path, monkeypatch):
+    run_up(aws, cluster_yaml, wheel, tmp_path)
+    vast = FakeVast()
+    monkeypatch.setattr(botocore.waiter.Waiter, "wait",
+                        lambda self, **kwargs: vast.instances.append({"id": 9, "label": f"ray-vast:{CLUSTER}"}))
+    left = commands.down(CLUSTER, REGION, aws, vast, tmp_path / "state", sleep=lambda s: None, out=lambda m: None)
+    assert left == [] and vast.instances == []
+
+
 def test_down_goes_on_after_a_failed_destroy_and_tries_again(aws, tmp_path, caplog):
     class FlakyVast(FakeVast):
         failed = False
@@ -871,6 +882,63 @@ def test_down_goes_on_after_a_failed_destroy_and_tries_again(aws, tmp_path, capl
     left = commands.down(CLUSTER, REGION, aws, vast, tmp_path / "state", sleep=lambda s: None, out=lambda m: None)
     assert left == [] and vast.instances == []
     assert "HTTP 500: busy" in caplog.text
+
+
+@pytest.fixture
+def vast_server():
+    """`vast_server(body)` starts a local HTTP server that answers each GET with 200 and `body`; returns its URL."""
+    servers = []
+
+    def start(body):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body.encode())
+
+            def log_message(self, *args):
+                pass
+        servers.append(http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler))
+        threading.Thread(target=servers[-1].serve_forever, daemon=True).start()
+        return f"http://127.0.0.1:{servers[-1].server_port}"
+    yield start
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+class FailingVast(FakeVast):
+    def list_instances(self):
+        raise VastError("GET /instances/: HTTP 401: the body of the answer", status=401)
+
+
+def test_main_down_with_a_failing_vast_api_cleans_aws_says_so_and_exits_1_then_a_second_down_finishes(
+        running_cluster, aws, home, cluster_yaml, monkeypatch, capsys):
+    monkeypatch.setattr(commands, "VastClient", lambda key: FailingVast())
+    assert cli.main(["down", str(cluster_yaml)]) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert what_is_left(aws, FakeVast()) == []
+    assert out[-2] == "left: vast instances (not checked)"
+    assert out[-1].startswith("vast cleanup failed (HTTP 401)") and "run `ray-vast down` again" in out[-1]
+    assert "the body of the answer" not in "\n".join(out)
+
+    vast = FakeVast([{"id": 1, "label": f"ray-vast:{CLUSTER}"}])  # the key is good; the state files are gone
+    monkeypatch.setattr(commands, "VastClient", lambda key: vast)
+    assert cli.main(["down", str(cluster_yaml)]) == 0
+    assert vast.instances == [] and capsys.readouterr().out.splitlines()[-1] == "left: nothing"
+
+
+@pytest.mark.parametrize("key, body, reason", [
+    ("k", "<html>busy</html>", "JSONDecodeError"), ("k", '{"success": false}', "KeyError"), ("k", '{"instances": null}', "TypeError"),
+    ("k", "[]", "TypeError"), ("s3cret\u201d", "{}", "UnicodeEncodeError")])
+def test_down_cleans_aws_when_the_vast_client_fails_with_another_error(aws, cluster_yaml, wheel, tmp_path, vast_server, key, body, reason):
+    run_up(aws, cluster_yaml, wheel, tmp_path)
+    messages = []
+    vast = VastClient(key, base_url=vast_server(body), sleep=lambda s: None)
+    left = commands.down(CLUSTER, REGION, aws, vast, tmp_path / "state", sleep=lambda s: None, out=messages.append)
+    assert left == ["vast instances (not checked)"] and what_is_left(aws, FakeVast()) == []
+    assert messages[-1].startswith("vast cleanup failed") and reason in messages[-1] and "s3cret" not in messages[-1]
 
 
 # --- where the head image gets ray-vast: `--wheel` > the source tree > PyPI ------------------------------------------------
