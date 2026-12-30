@@ -427,7 +427,7 @@ COMMANDS = [  # (function, help, takes pytest args, arguments)
         ("--title", {}), ("--body-file", {}), ("--no-merge", {"action": "store_true", "help": "stop after the checks"})]),
     (vast_run, "run a bash or Python script on a rented vast machine, then destroy the rental (costs money)", False, [
         ("script", {}), ("--machine", {"type": int}), ("--query", {"help": "a vast offer query (JSON)"}),
-        ("--image", {"default": "rayproject/ray:2.59.0-py311-cpu"}), ("--disk", {"type": int, "default": 20, "help": "GB"}),
+        ("--image", {"default": "rayproject/ray:2.61.0-py311-cpu"}), ("--disk", {"type": int, "default": 20, "help": "GB"}),
         ("--timeout", {"type": float, "default": 30, "help": "minutes, with the image pull"}),
         ("--max-price", {"type": float, "help": "$/h"})]),
     (live, "a free preflight, then the live tests (costs money) [pytest args]", True, [

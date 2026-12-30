@@ -37,7 +37,7 @@ SECURITY_GROUPS = 5
 BUILD_TIMEOUT = 600  # seconds for `python -m build` on the laptop
 HEAD_IMAGE_TIMEOUT = 1800  # seconds for one step on the head that pulls images: `docker build`, or the metrics images
 SOURCE_TREE = Path(__file__).resolve().parents[2]  # holds pyproject.toml when ray-vast runs from a git checkout
-TESTED_RAY_VERSIONS = ("2.59",)
+TESTED_RAY_VERSIONS = ("2.61",)
 UBUNTU_OWNER = "099720109477"
 UBUNTU_AMI_NAME = "ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-amd64-server-*"
 SSH_USER = "ubuntu"
@@ -345,7 +345,8 @@ def up(config_path, raw_config, session, ssh, *, wheel=None, vast_key, operator_
         # containers mount the directory at the same path. Mode 1777: the user of the image can have any uid.
         ssh.run(head_ip, f"mkdir -m 1777 {work}/tmp-ray")
         volumes += f" -v {work}/tmp-ray:/tmp/ray"
-        env.update(RAY_PROMETHEUS_HOST=PROMETHEUS_URL, RAY_GRAFANA_HOST=GRAFANA_URL,
+        # Ray's metrics ports have no TLS. So Prometheus must not send the token to them, and they must answer without it.
+        env.update(RAY_AUTH_SKIP_METRICS="1", RAY_PROMETHEUS_HOST=PROMETHEUS_URL, RAY_GRAFANA_HOST=GRAFANA_URL,
                    RAY_GRAFANA_IFRAME_HOST=GRAFANA_URL)  # the browser uses this one, through the tunnel of `ray-vast dashboard`
     ray_start = ["ray", "start", "--head", "--block", f"--node-ip-address={head_ip}", "--port=6379", "--num-cpus=0",
                  "--dashboard-host=127.0.0.1", *(f"--{k}={v}" for k, v in HEAD_PORTS.items()), f"--autoscaling-config={work}/cluster.yaml"]

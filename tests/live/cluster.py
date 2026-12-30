@@ -342,7 +342,7 @@ class ReleaseCluster:
 
     def up(self):
         self.started, self.last_down = time.time(), None
-        done = self.shell('python3 -m venv .venv && source .venv/bin/activate && pip install -q ray-vast "ray[default]==2.59.*" && '
+        done = self.shell('python3 -m venv .venv && source .venv/bin/activate && pip install -q ray-vast "ray[default]==2.61.*" && '
                           'ray-vast --help >/dev/null && python -c "import ray_vast; print(ray_vast.__version__)"')
         if done.returncode != 0 or not done.stdout.strip().endswith(self.version):
             raise RuntimeError(f"the install of ray-vast {self.version} from PyPI failed: {(done.stderr or done.stdout)[-500:]}")

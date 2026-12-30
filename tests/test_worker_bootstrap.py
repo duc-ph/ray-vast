@@ -174,6 +174,7 @@ def test_enrolls_and_starts_ray_with_the_right_flags_and_env(world, tmp_path):
     assert env["RAY_num_grpc_internal_threads"] == "4" and env["RAY_worker_maximum_startup_concurrency"] == "8"
     assert "CONTAINER_API_KEY" not in env and "RAYVAST_JOIN_TOKEN" not in env
     assert world.api_key not in env.values() and world.join_token not in env.values()
+    assert "RAY_AUTH_SKIP_METRICS" not in env  # the metrics port is open to the internet: it needs the token
 
     assert oct(os.stat(run.dir).st_mode & 0o777) == "0o700"
     for name in ("ca.pem", "node.pem", "node.key", "token", "librayvast_shim.so"):

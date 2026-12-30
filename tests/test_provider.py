@@ -498,6 +498,10 @@ def test_the_threads_serve_the_head_and_survive_a_failed_pass_until_close(env, t
         get_ca()
 
 
+def test_the_head_server_tells_the_workers_if_prometheus_reads_their_metrics(env):
+    assert (env.make().head_server.metrics, env.make(metrics=True).head_server.metrics) == (False, True)
+
+
 def test_provider_start_logs_a_warning_when_the_ca_expires_soon(env, tmp_path, caplog):
     pki.write_head_files(tmp_path / "old", "198.51.100.9", now=datetime.now(timezone.utc) - timedelta(days=355))
     (tmp_path / "old" / "vast_api_key").write_text("k\n")

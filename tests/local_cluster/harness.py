@@ -30,7 +30,7 @@ from local_cluster.fake_vast_server import FakeVast, make_offers
 containers.install()  # remove the rvlocal- containers of dead runs now, and this run's at exit and on SIGTERM
 
 PYPI_DIR = Path(__file__).resolve().parents[2]
-RAY_IMAGE = "rayproject/ray:2.59.0-py311-cpu"
+RAY_IMAGE = "rayproject/ray:2.61.0-py311-cpu"
 # Runs from different checkouts at the same time build the head image from different sources: give each its own tag.
 IMAGE_PREFIX = os.environ.get("RAYVAST_TEST_IMAGE_PREFIX", "")
 HEAD_IMAGE = IMAGE_PREFIX + "rvlocal-head"

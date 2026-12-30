@@ -406,12 +406,8 @@ def test_data_snippet_on_s3(record, libraries, env, s3, where):
     record.data("input", {**parquet_in, "status": job.status, "result": [job.word, job.data]})
     record.require("the input is written (make_parquet.py)", job.word == "PASS", (job.status, job.word, job.data))
     out = f"s3://{s3.bucket}/data/out-{where}"
-    code = snippet("data.md", 0, [("max_hash_shuffle_aggregators = 2", f"max_hash_shuffle_aggregators = {n // 4}"),
-                                  ("ExecutionResources(cpu=2)", f"ExecutionResources(cpu={n // 4})"),
+    code = snippet("data.md", 0, [("ExecutionResources(cpu=10)", f"ExecutionResources(cpu={n * len(rows)})"),
                                   ('"s3://my-bucket/in"', f'"{parquet_in["path"]}"'),
-                                  ("concurrency=2,", f"concurrency={n // 4},"),
-                                  ("override_num_blocks=5)", f"override_num_blocks={n // 2})"),
-                                  ("TaskPoolStrategy(size=2)", f"TaskPoolStrategy(size={n // 4})"),
                                   ('"s3://my-bucket/out"', f'"{out}"')], record, "data")
     w = libraries.window()
     job = snippet_job(libraries, env, record, "data", code, "data_snippet", timeout=3600, s3=s3,
@@ -432,15 +428,16 @@ def test_data_snippet_on_s3(record, libraries, env, s3, where):
 
 
 # --- destructive: the process-limit pairs ---------------------------------------------------------------------------------
-PAIRS = [  # (library, tuned (script, args), many (script, args), torch, job timeout in s)
+PAIRS = [  # (library, tuned (script, args), many (script, args) or None, torch, job timeout in s)
     ("core", ("pair_core.py", "tuned"), ("pair_core.py", "many"), False, 900),
-    ("data", ("pair_data.py", "tuned"), ("pair_data.py", "many"), False, 1200),
+    ("data", ("pair_data.py", "tuned"), None, False, 1200),
+    ("data_defaults", ("pair_data.py", "many"), None, False, 1200),  # the shuffle waits for free processes, and completes
     ("tune", ("pair_tuned.py", "tune"), ("pair_tune.py", "many"), False, 900),
     ("serve", ("pair_serve.py", "tuned"), ("pair_serve.py", "many"), False, 900),
     ("train", ("pair_tuned.py", "train"), ("pair_train.py", "many"), True, 2400),
     ("rllib", ("pair_tuned.py", "rllib"), ("pair_rllib.py", "many"), True, 1500),
 ]
-PAIR_LIBRARIES = {"big-a": ("data", "tune", "serve"), "big-b": ("core", "train", "rllib")}  # two hosts at the same time
+PAIR_LIBRARIES = {"big-a": ("data", "data_defaults", "tune", "serve"), "big-b": ("core", "train", "rllib")}  # two hosts at the same time
 
 
 def node_limits(cluster, env, out_dir, wd, name):
@@ -497,7 +494,7 @@ def test_process_limit_pairs_on_a_worker_with_more_cpus_than_processes(record, l
     wd = livejob.workdir(*JOBS.glob("pair*.py"), JOBS / "node_limits.py", JOBS / "cleanup.py")
     outcomes, diag = [], {}
     for lib, tuned, many, torch, timeout in [p for p in PAIRS if p[0] in PAIR_LIBRARIES[where]]:
-        for kind, (script, arg) in (("tuned", tuned), ("many", many)):
+        for kind, (script, arg) in [("tuned", tuned)] + ([("many", many)] if many else []):
             pair = f"{lib}.{kind}"
             pre = node_limits(libraries, env, record.dir, wd, f"{pair}_pre")
             target = next(iter(pre)) if len(pre) == 1 else None

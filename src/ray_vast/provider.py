@@ -115,7 +115,7 @@ class VastNodeProvider(NodeProvider):
             self.state, self._end, ca_cert, ca_key, secrets_dir / "head.pem", secrets_dir / "head.key",
             read("token").decode().strip(),
             (package / "shim" / "librayvast_shim.so").read_bytes(), (package / "worker" / "bootstrap.py").read_bytes(),
-            self._head_ip, cfg["port_a"], cfg["port_b"], cluster_name, clock=clock)
+            self._head_ip, cfg["port_a"], cfg["port_b"], cluster_name, metrics=cfg["metrics"], clock=clock)
         if start_threads:
             self.head_server.start()
             self._thread = threading.Thread(target=self._reconcile_loop, name="ray-vast-reconcile", daemon=True)

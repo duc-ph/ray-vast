@@ -424,6 +424,9 @@ def main():
             RAY_num_grpc_internal_threads=str(GRPC_THREADS),
             RAY_worker_maximum_startup_concurrency=str(STARTUP_CONCURRENCY),
         )
+        if answer["metrics"]:
+            # The metrics port has no TLS, so Prometheus does not send the token to it. Without the setting it needs the token.
+            ray_env["RAY_AUTH_SKIP_METRICS"] = "1"
         ray = subprocess.Popen(ray_cmd, env=ray_env, stdin=subprocess.DEVNULL)
         log(f"enrolled as slot {answer['slot_id']}; started ray (pid {ray.pid}) with {num_cpus} cpus")
         log(f"limits: pids.max {pids_max or 'none'} (cgroup {cgroup_version}), cpus {num_cpus}, "

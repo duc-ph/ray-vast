@@ -34,7 +34,7 @@ REAL_SSH = commands.Ssh
 BOUNDARY_ARN = "arn:aws:iam::123456789012:policy/ray-vast-head-boundary"  # moto's account
 CLUSTER_YAML = {
     "cluster_name": CLUSTER,
-    "provider": {"image": "rayproject/ray:2.59.0-py311-cpu", "max_dollars_per_hour": 1.0},
+    "provider": {"image": "rayproject/ray:2.61.0-py311-cpu", "max_dollars_per_hour": 1.0},
     "head_node_type": "head",
     "available_node_types": {
         "head": {"resources": {"CPU": 0}, "node_config": {"region": REGION}},
@@ -52,10 +52,10 @@ class FakeSsh:
     """Records every call. A command that contains `fail_on` raises."""
 
     def __init__(self, fail_on=None, reason="", image_bytes="4500000000", image_info=None):
-        """`image_info`: the stdout of the image probe; by default the marker line with Ray 2.59.0 and a shim path."""
+        """`image_info`: the stdout of the image probe; by default the marker line with Ray 2.61.0 and a shim path."""
         self.calls = []  # (kind, ip, command or remote path, stdin)
         self.fail_on, self.reason = fail_on, reason
-        self.image_info = image_info or "RAYVAST_IMAGE_INFO 2.59.0 /site-packages/ray_vast/shim/librayvast_shim.so\n"
+        self.image_info = image_info or "RAYVAST_IMAGE_INFO 2.61.0 /site-packages/ray_vast/shim/librayvast_shim.so\n"
         self.image_bytes = image_bytes
         self.timeouts = {}  # command -> timeout it was run with
 
@@ -374,12 +374,12 @@ def test_up_keeps_the_vast_key_off_command_lines_and_out_of_the_config(up, tmp_p
     assert ssh.commands[ssh.index("mkdir")] == f"mkdir -p -m 700 {WORK}/secrets {WORK}/build"
 
 
-# The stdout of `docker run --rm rayproject/ray:2.59.0-py311-gpu ...`: the NVIDIA ENTRYPOINT prints a banner
+# The stdout of `docker run --rm rayproject/ray:2.61.0-py311-gpu ...`: the NVIDIA ENTRYPOINT prints a banner
 # before it runs the command.
 NVIDIA_BANNER = "\n==========\n== CUDA ==\n==========\n\nCUDA Version 12.1.1\n\nWARNING: The NVIDIA Driver was not detected.\n\n"
 
 
-@pytest.mark.parametrize("version, warns", [("2.59.3", False), ("2.60.0", True)])
+@pytest.mark.parametrize("version, warns", [("2.61.3", False), ("2.62.0", True)])
 def test_up_reads_the_image_info_after_an_entrypoint_banner_and_warns_about_an_untested_ray_version(up, version, warns):
     messages = []
     ssh = up(ssh=FakeSsh(image_info=NVIDIA_BANNER + f"RAYVAST_IMAGE_INFO {version} /py3.11/shim.so\n"), out=messages.append)
@@ -389,7 +389,7 @@ def test_up_reads_the_image_info_after_an_entrypoint_banner_and_warns_about_an_u
 
 def test_up_without_the_image_info_line_stops_with_a_clear_error(up):
     with pytest.raises(commands.CliError, match="RAYVAST_IMAGE_INFO"):
-        up(ssh=FakeSsh(image_info=NVIDIA_BANNER + "2.59.0\n/some/path\n"))
+        up(ssh=FakeSsh(image_info=NVIDIA_BANNER + "2.61.0\n/some/path\n"))
 
 
 def test_up_shows_config_warnings(up):
@@ -1014,6 +1014,8 @@ def test_up_with_metrics_starts_prometheus_and_grafana_on_localhost_with_limits(
     # image can have another uid than the user of the head host, so the directory is open like /tmp.
     assert head_volumes == [f"{WORK}:{WORK}", f"{WORK}/tmp-ray:/tmp/ray"]
     assert head_env["RAY_PROMETHEUS_HOST"] == "http://127.0.0.1:9090"
+    # Prometheus sends no token (the metrics ports have no TLS), and Ray refuses it without this setting.
+    assert head_env["RAY_AUTH_SKIP_METRICS"] == "1" and "authorization" not in job
     assert head_env["RAY_GRAFANA_HOST"] == head_env["RAY_GRAFANA_IFRAME_HOST"] == "http://127.0.0.1:3000"
     order = [ssh.index(part) for part in ("docker pull", "docker build", f"mkdir -m 1777 {WORK}/tmp-ray", "--name ray-vast-head", "ray status",
                                           f"cat > {WORK}/prometheus.yml", "--name ray-vast-prometheus")]

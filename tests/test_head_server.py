@@ -85,7 +85,7 @@ def test_a_good_enrollment_gives_the_files_and_the_cert_opens_port_b(env):
     answer = resp.json()
     cert_pem, key_pem = answer.pop("cert_pem"), answer.pop("key_pem")
     assert answer == {"slot_id": "slot-1", "node_type": "gpu", "token": TOKEN, "shim_b64": "U0hJTQ==", "gcs_address": "127.0.0.1:6379",
-                      "num_cpus": 8}  # the node type's declared CPU, not the container's 7.68 cores
+                      "metrics": False, "num_cpus": 8}  # the node type's declared CPU, not the container's 7.68 cores
     slot = env.state.slots["slot-1"]
     assert (slot.status, slot.instance_id, env.state.enrolled, env.ended) == ("setting-up", 11, {11}, [])
     (env.tmp / "node.pem").write_text(cert_pem)

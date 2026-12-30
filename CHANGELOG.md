@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- ray-vast is now tested with Ray 2.61, and no longer with Ray 2.59. The example files use the Ray 2.61 image. Install the same Ray on your laptop: `pip install "ray[default]==2.61.*"`.
+- `provider.metrics: true` works with Ray 2.61.
+- With Ray 2.61 and without `provider.metrics`, the metrics port of a worker needs the cluster token.
+- Docs: Ray Data needs only one setting, and only for a worker with more CPUs than processes.
+
 ## 0.4.0
 
 - Docs: the job examples use the directory `job`. The old examples used `--working-dir .`, which sends your `.env` with your AWS and vast keys to the vast hosts. If you ran them, replace the keys.

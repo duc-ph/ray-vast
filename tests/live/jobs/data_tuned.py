@@ -1,9 +1,7 @@
 # Ray Data shuffles with the settings of docs/libraries/data.md at the worker's N (processes at once).
 #   shuffle: random_shuffle and groupby().count() of about 3 GB.
 #   gpu:     GPU batch inference with a callable class, then groupby("node").count(). Needs torch.
-# The data.md settings: max_hash_shuffle_aggregators = N // 4, execution_options.resource_limits cpu = N // 4, read
-# concurrency = N // 4, map TaskPoolStrategy(size=N // 4) (an actor pool for the callable class), override_num_blocks = N // 2.
-# Without them, both workloads failed with `Failed to startup worker after retrying 5 times` on a worker with CPU above N.
+# The data.md setting: execution_options.resource_limits cpu = N for each worker.
 # Prints `JOB_RESULT <id> PASS|FAIL <json>` (jobcommon). Usage: python data_tuned.py shuffle|gpu   Env: JOB_N (default 10).
 import os
 import sys
@@ -11,7 +9,7 @@ import time
 
 import numpy as np
 import ray
-from ray.data import DataContext, ExecutionResources, TaskPoolStrategy
+from ray.data import DataContext, ExecutionResources
 
 from jobcommon import GPU, MIN_NODES, SMALL, error_info, job_task_nodes, result, short, start, wait_for_nodes
 
@@ -20,11 +18,8 @@ ID = {"shuffle": "data_tuned.shuffle", "gpu": "data_tuned.gpu"}[MODE]
 N = int(os.environ.get("JOB_N", "10"))
 start(ID, 2400)
 nodes = wait_for_nodes(ID, gpus_per_node=GPU if MODE == "gpu" else 0)
-ctx = DataContext.get_current()
-ctx.max_hash_shuffle_aggregators = max(1, N // 4)
-ctx.execution_options.resource_limits = ExecutionResources(cpu=max(1, N // 4))
-settings = {"N": N, "max_hash_shuffle_aggregators": max(1, N // 4), "resource_limits_cpu": max(1, N // 4),
-            "read_concurrency": max(1, N // 4), "override_num_blocks": max(1, N // 2)}
+settings = {"N": N, "resource_limits_cpu": N * len(nodes)}
+DataContext.get_current().execution_options.resource_limits = ExecutionResources(cpu=N * len(nodes))
 print(f"JOB_SETTINGS {settings}", flush=True)
 
 if MODE == "shuffle":
@@ -38,9 +33,8 @@ if MODE == "shuffle":
         return batch
 
     try:
-        ds = ray.data.range_tensor(rows, shape=(256, 1024), override_num_blocks=settings["override_num_blocks"],
-                                   concurrency=settings["read_concurrency"])
-        ds = ds.map_batches(add_key, compute=TaskPoolStrategy(size=max(1, N // 4)))
+        ds = ray.data.range_tensor(rows, shape=(256, 1024))
+        ds = ds.map_batches(add_key)
         t = time.time()
         shuffled_rows = ds.random_shuffle().materialize().count()
         t_shuffle = time.time() - t
@@ -76,8 +70,7 @@ class Scorer:
 
 
 try:
-    ds = ray.data.range_tensor(ROWS, shape=(256,), override_num_blocks=settings["override_num_blocks"],
-                               concurrency=settings["read_concurrency"])
+    ds = ray.data.range_tensor(ROWS, shape=(256,))
     t = time.time()
     out = ds.map_batches(Scorer, concurrency=MIN_NODES, num_gpus=GPU, batch_size=4096).select_columns(["node", "device"]).materialize()
     seconds = time.time() - t

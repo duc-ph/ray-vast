@@ -45,7 +45,7 @@ The [login of a private image](../how-to/node-types.md#the-registry-login-does-n
 
 Large objects move between hosts at about 3 to 30 MB/s. The rate depends on the hosts.
 
-## Tested only with Ray 2.59
+## Tested only with Ray 2.61
 
 `up` warns if the image has another Ray version.
 

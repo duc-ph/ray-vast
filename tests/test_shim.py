@@ -217,7 +217,7 @@ def test_with_own_ports_a_connect_to_a_port_that_this_namespace_listens_on_goes_
     assert peer == [PRIVATE, port]
 
 
-RAY_IMAGE = "rayproject/ray:2.59.0-py311-cpu"
+RAY_IMAGE = "rayproject/ray:2.61.0-py311-cpu"
 # Answer every connection on each port in argv with the container's name, until killed.
 NAME_SERVER = """
 import socket, sys, threading
@@ -277,7 +277,7 @@ RAY_PORTS = ("--port=6379 --dashboard-host=127.0.0.1 --node-manager-port=6380 --
 RAY_SCRIPT = f"""
 set -u
 PRIV=$(hostname -i | awk '{{print $1}}')
-export RAY_enable_autoscaler_v2=1
+export RAY_enable_autoscaler_v2=1 RAY_AUTH_MODE=token RAY_AUTH_TOKEN=0123456789abcdef0123456789abcdef
 if [ "$MODE" = shim ]; then
   export LD_PRELOAD=/shim/librayvast_shim.so RAYVAST_PUBLIC_IP=203.0.113.10 RAYVAST_PRIVATE_IP=$PRIV RAYVAST_LOCALHOST_PORTS=6384,6385
 fi
