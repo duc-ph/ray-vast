@@ -4,6 +4,7 @@ The bootstrap runs under `python -I -S` (stdlib only: no site-packages, so no ra
 `ray.scripts.scripts` of tests/fakes/fake_ray_pkg, found through PYTHONPATH.
 """
 import ast
+import ctypes
 import importlib.util
 import json
 import os
@@ -85,14 +86,29 @@ def new_world(tmp_path):
         return w
 
     yield make
-    for w in worlds:
-        for r in w.runs:
-            try:
-                os.killpg(r.proc.pid, signal.SIGKILL)  # the bootstrap and its (fake) ray child
-            except ProcessLookupError:
-                pass
-            r.proc.wait()
-        w.stop()
+    # The (fake) ray child of a killed bootstrap goes to PID 1. In some containers PID 1 never reaps it, and the dead
+    # child then keeps its process group, which the session check reports as a leak. So this process adopts it.
+    linux = sys.platform.startswith("linux")
+    set_child_subreaper = 36  # PR_SET_CHILD_SUBREAPER
+    if linux:
+        ctypes.CDLL(None).prctl(set_child_subreaper, 1, 0, 0, 0)
+    try:
+        for w in worlds:
+            for r in w.runs:
+                try:
+                    os.killpg(r.proc.pid, signal.SIGKILL)  # the bootstrap and its (fake) ray child
+                except ProcessLookupError:
+                    pass
+                r.proc.wait()
+                try:
+                    while True:
+                        os.waitpid(-r.proc.pid, 0)  # the rest of the process group
+                except ChildProcessError:
+                    pass
+            w.stop()
+    finally:
+        if linux:
+            ctypes.CDLL(None).prctl(set_child_subreaper, 0, 0, 0, 0)
 
 
 @pytest.fixture
@@ -293,7 +309,7 @@ def test_cgroup_v1_cpu_quota_is_reported_in_enroll_and_minus_1_is_no_limit(world
 @pytest.mark.slow
 def test_a_pids_max_of_max_is_no_limit(world, tmp_path):
     run = world.run(RAYVAST_CGROUP_DIR=str(cgroup_dir(tmp_path, "v2", "max\n")))
-    assert wait_for(lambda: world.head.bodies("B", "/heartbeat")), run.stdout
+    assert wait_for(lambda: world.head.bodies("B", "/heartbeat") and run.ray_out.exists()), run.stdout
     p = world.port_base
     assert "--worker-port-list=" + ",".join(str(p + i) for i in range(6, 64)) in run.ray["argv"]
     beat = world.head.bodies("B", "/heartbeat")[-1]
@@ -459,9 +475,10 @@ def serve_once(handler_body, tmp_port_holder=None):
 
 @pytest.mark.slow
 def test_a_ca_pem_with_a_second_cert_behind_the_real_one_is_not_trusted(new_world):
-    """`PEM_cert_to_DER_cert` decodes only up to the first base64 padding, so real+rogue PEM has the real fingerprint."""
-    import hashlib
-    import ssl
+    """`PEM_cert_to_DER_cert` can stop at the first base64 padding: then real+rogue PEM has the real fingerprint.
+
+    Python 3.12.3 does this. Python 3.13.16 decodes both certs, so the fingerprint differs. Both must refuse it.
+    """
     from datetime import datetime, timedelta, timezone
 
     from cryptography import x509
@@ -488,13 +505,12 @@ def test_a_ca_pem_with_a_second_cert_behind_the_real_one_is_not_trusted(new_worl
     rogue_dir = world.pki_dir.parent / "rogue"
     rogue_ca, _ = pki.write_head_files(rogue_dir, "127.0.0.1")
     forged = padded_ca + rogue_ca
-    pinned = hashlib.sha256(ssl.PEM_cert_to_DER_cert(forged.decode())).hexdigest()
-    assert pinned == pki.ca_fingerprint(padded_ca)  # the forgery passes a hash of the decoded PEM
     world.head.served_ca = forged
     world.head.tls_dir = rogue_dir  # the head cert is signed by the rogue CA only
     world.start()
-    world.run()
+    run = world.run()
     assert wait_for(lambda: world.vast.destroys)
+    assert "does not hold exactly one certificate" in run.stdout
     assert world.head.bodies("A", "/enroll") == []
 
 

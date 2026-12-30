@@ -51,6 +51,8 @@ def make_ca(now=None):
             ),
             critical=True,
         )
+        # Strict X.509 checks (the default in Python 3.13 and later) need the two key identifiers, here and in the leaf.
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
         .sign(key, hashes.SHA256())
     )
     return cert.public_bytes(serialization.Encoding.PEM), _key_pem(key)
@@ -84,6 +86,7 @@ def make_leaf(ca_cert_pem, ca_key_pem, ip, now=None, instance_id=None):
             x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH, ExtendedKeyUsageOID.CLIENT_AUTH]),
             critical=False,
         )
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
         .sign(ca_key, hashes.SHA256())
     )
     return cert.public_bytes(serialization.Encoding.PEM), _key_pem(key)
