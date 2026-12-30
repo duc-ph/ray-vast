@@ -30,7 +30,7 @@ import yaml
 from . import __version__
 from . import config as config_module
 from .aws_sg import ec2_client_config
-from .vast_api import VastClient, VastError, label, sweep
+from .vast_api import VastClient, VastError, label, parse_image_login, redact, sweep
 
 TAG_KEY = "ray-vast-cluster"
 SECURITY_GROUPS = 5
@@ -159,6 +159,14 @@ def up(config_path, raw_config, session, ssh, *, wheel=None, vast_key, operator_
     except ValueError as e:  # a field check failed: a user error, so one line and no traceback
         raise CliError(f"{config_path}: {e}") from None
     cluster, provider = config["cluster_name"], config["provider"]
+    image_login = None
+    if "image_login_env" in provider:  # the environment has the variables of `.env` too (`cli.main` loads it)
+        image_login = os.environ.get(provider["image_login_env"], "").strip()
+        try:
+            login_user, registry_token, registry = parse_image_login(image_login)
+        except ValueError:  # do not show the field's content: a user can put the token there by mistake
+            raise CliError(f"{config_path}: provider.image_login_env: the variable that it names must be set, in .env or in the environment, "
+                           "to a login of the form `-u <user> -p <token> <registry>` (the name and the value are not shown)") from None
     for warning in warnings:
         out(f"warning: {warning}")
     head_node_config = config["available_node_types"][config["head_node_type"]]["node_config"]
@@ -273,6 +281,13 @@ def up(config_path, raw_config, session, ssh, *, wheel=None, vast_key, operator_
     else:
         dockerfile = DOCKERFILE_PYPI.format(image=provider["image"], requirement=f"ray-vast=={__version__}")
     ssh.run(head_ip, f"cat > {build}/Dockerfile", stdin=dockerfile)
+    if image_login:  # `docker build` is the last step that pulls: the later steps use the images on the head
+        try:
+            ssh.run(head_ip, f"sudo docker login -u {shlex.quote(login_user)} --password-stdin {shlex.quote(registry)}",
+                    stdin=registry_token, timeout=120)
+        except SshError as e:
+            raise CliError(f"the login to the registry {registry} as the user {login_user} failed; see the reason below. "
+                           f"Run `ray-vast down {config_path}` to remove what was created.\n{redact(str(e), [registry_token])}") from None
     out(f"pulling {provider['image']} and building the head image (a large image can take many minutes; "
         f"the limit is {HEAD_IMAGE_TIMEOUT // 60} minutes)")
     try:
@@ -301,6 +316,8 @@ def up(config_path, raw_config, session, ssh, *, wheel=None, vast_key, operator_
     head_config = {**config, "provider": head_provider}
     ssh.run(head_ip, f"cat > {work}/cluster.yaml", stdin=yaml.safe_dump(head_config))
     ssh.run(head_ip, f"umask 077 && cat > {secrets}/vast_api_key", stdin=vast_key)
+    if image_login:  # the provider sends it to vast with each rental
+        ssh.run(head_ip, f"umask 077 && cat > {secrets}/image_login", stdin=image_login)
     ssh.run(head_ip, f"sudo docker run --rm -v {secrets}:{secrets} {image_tag} python -c "
                      + shlex.quote(f"from ray_vast import pki; pki.write_head_files({secrets!r}, {head_ip!r})"))
 

@@ -30,7 +30,7 @@ class FakeVast:
         self.last_query = query
         return list(self.offers)
 
-    def create_instance(self, offer_id, image, env, args, label, disk_gb, identity_ports):
+    def create_instance(self, offer_id, image, env, args, label, disk_gb, identity_ports, image_login=None):
         self._call("create_instance")
         hook, self.on_create = self.on_create, None
         if hook:
@@ -39,7 +39,7 @@ class FakeVast:
             raise VastError("PUT: HTTP 500")
         self.next_id += 1
         self.requests.append({"offer_id": offer_id, "image": image, "env": env, "args": args, "label": label, "disk_gb": disk_gb,
-                              "identity_ports": identity_ports})
+                              "identity_ports": identity_ports, "image_login": image_login})
         self.instances[self.next_id] = {"id": self.next_id, "label": label, "actual_status": "loading",
                                         "public_ipaddr": None, "status_msg": ""}
         return self.next_id

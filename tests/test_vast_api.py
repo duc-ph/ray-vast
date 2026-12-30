@@ -8,7 +8,7 @@ import requests
 import responses
 
 import ray_vast
-from ray_vast.vast_api import BASE_URL, VastClient, VastError
+from ray_vast.vast_api import BASE_URL, VastClient, VastError, parse_image_login
 
 SECRET = "SECRET123"
 CREATE_OK = {"success": True, "new_contract": 12345678, "instance_api_key": SECRET}
@@ -281,7 +281,7 @@ def test_create_error_that_echoes_the_env_does_not_show_the_join_token(client, c
     responses.put(f"{BASE_URL}/asks/1/", status=400, body=echo)
     with pytest.raises(VastError) as e:
         client.create_instance(1, "img", {"RAYVAST_JOIN_TOKEN": token}, [], "l", 20, identity_ports=64)
-    assert "invalid_args" in str(e.value)
+    assert str(e.value).startswith("PUT /asks/1/: HTTP 400: <hidden")
     assert token not in str(e.value) + repr(e.value) + caplog.text
 
 
@@ -296,5 +296,71 @@ def test_create_error_in_plain_text_does_not_show_the_join_token(client, caplog,
     responses.put(f"{BASE_URL}/asks/1/", status=status, **answer(token))
     with pytest.raises(VastError) as e:
         client.create_instance(1, "img", {"RAYVAST_JOIN_TOKEN": token, "RAYVAST_CLUSTER": "c1"}, [], "l", 20, identity_ports=64)
-    assert "rejected" in str(e.value)
+    assert "<hidden" in str(e.value) and "rejected" not in str(e.value)
     assert token not in str(e.value) + repr(e.value) + caplog.text
+
+
+ODD_TOKEN = "tok\"en'\\&+/=:$é-123"  # each character that JSON, HTML-safe JSON or a Python repr can escape
+
+
+@pytest.mark.parametrize("login, parsed", [
+    ("-u me -p tok ghcr.io", ("me", "tok", "ghcr.io")),
+    ("-u  me\t-p tok registry.example.com:5000", ("me", "tok", "registry.example.com:5000")),
+    (f"-u me -p {ODD_TOKEN} docker.io", ("me", ODD_TOKEN, "docker.io")),
+    ("-u AWS -p " + "eyJw" * 450 + " 1.dkr.ecr.us-west-2.amazonaws.com", ("AWS", "eyJw" * 450, "1.dkr.ecr.us-west-2.amazonaws.com")),
+])
+def test_an_image_login_gives_user_token_and_registry(login, parsed):
+    assert parse_image_login(login) == parsed
+
+
+@pytest.mark.parametrize("login", [
+    "", "HUSHHUSH", "-u HUSHHUSH", "-p HUSHHUSH docker.io", "-u me -p", "-u me -p HUSHHUSH docker.io extra",
+    "docker.io -u me -p HUSHHUSH", "-u me -p HUSHHUSH --password-stdin", "docker login -u me -p HUSHHUSH",
+    "-u me -p HUSHHUSH", "-u AWS -p  HUSHHUSH.amazonaws.com", "-p HUSHHUSH -u me docker.io", "--username me --password HUSHHUSH docker.io",
+    "-u -me -p HUSHHUSH docker.io", "-u me -p -HUSHHUSH docker.io",
+])
+def test_an_image_login_that_does_not_parse_is_an_error_that_does_not_show_it(login):
+    with pytest.raises(ValueError, match="-u <user> -p <token> <registry>") as e:
+        parse_image_login(login)
+    assert "HUSH" not in str(e.value)
+
+
+@responses.activate
+def test_create_instance_sends_the_image_login(client):
+    responses.put(f"{BASE_URL}/asks/1/", json=CREATE_OK)
+    client.create_instance(1, "img", {}, [], "l", 20, identity_ports=64, image_login="-u me -p tok ghcr.io")
+    client.create_instance(1, "img", {}, [], "l", 20, identity_ports=64)
+    with_login, without_login = (json.loads(c.request.body) for c in responses.calls)
+    assert with_login["image_login"] == "-u me -p tok ghcr.io"
+    assert "image_login" not in without_login
+
+
+HIDDEN = "<hidden: the text holds a secret>"
+
+
+@responses.activate
+@pytest.mark.parametrize("status, body", [
+    (400, f"bad login -u me -p {ODD_TOKEN} docker.io"),
+    (400, json.dumps({"image_login": f"-u me -p {ODD_TOKEN} docker.io"})),
+    (400, json.dumps({"token": ODD_TOKEN})),
+    (400, json.dumps({"token": ODD_TOKEN}).replace("&", "\\u0026")),  # HTML-safe JSON
+    (400, f"bad login -u me -p {ODD_TOKEN[:10]}..."),
+    (400, "x" * 295 + ODD_TOKEN),  # the token starts before the end of the 300 characters that the error shows
+    (200, json.dumps({"success": False, "msg": json.dumps({"image_login": f"-u me -p {ODD_TOKEN} docker.io"})})),
+])
+def test_a_create_error_that_holds_the_registry_token_is_hidden_whole(client, caplog, status, body):
+    caplog.set_level(logging.DEBUG)
+    responses.put(f"{BASE_URL}/asks/1/", status=status, body=body)
+    with pytest.raises(VastError) as e:
+        client.create_instance(1, "img", {}, [], "l", 20, identity_ports=64, image_login=f"-u me -p {ODD_TOKEN} docker.io")
+    assert str(e.value) == "PUT /asks/1/: " + ("HTTP 400: " if status == 400 else "") + HIDDEN
+    assert ODD_TOKEN[:4] not in caplog.text
+
+
+@responses.activate
+def test_a_create_error_without_the_registry_token_stays_unchanged(client):
+    body = json.dumps({"msg": 'no "disk" for -u me'})
+    responses.put(f"{BASE_URL}/asks/1/", status=400, body=body)
+    with pytest.raises(VastError) as e:
+        client.create_instance(1, "img", {}, [], "l", 20, identity_ports=64, image_login=f"-u me -p {ODD_TOKEN} docker.io")
+    assert "\\" in body and str(e.value) == f"PUT /asks/1/: HTTP 400: {body}"

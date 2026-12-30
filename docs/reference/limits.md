@@ -121,9 +121,16 @@ The Ray client port (10001) is not open to your laptop.
 The head runs in one AWS region. The workers can be anywhere that the offer query allows.
 Ray traffic between the head and the workers goes over the public internet.
 
-## Public images only
+## The registry login does not renew
 
-ray-vast sends no registry credentials. The head and vast must be able to pull `provider.image` without a login.
+For a private image, the head keeps the registry login that `up` read. It uses this login for each new rental, until `down`.
+When the token expires, vast cannot pull the image for a new worker. The workers that run already are not affected.
+An AWS ECR token expires after 12 hours.
+
+- Use a registry token that lives longer than the cluster, or run the cluster for less time than the token lives.
+- To use a new token, set the variable again, and run `ray-vast down` and `ray-vast up`.
+
+The symptoms are in [The registry refuses the login of a private image](../how-to/troubleshoot.md#the-registry-refuses-the-login-of-a-private-image).
 
 ## Linux x86_64 workers
 

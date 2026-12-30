@@ -1274,3 +1274,94 @@ def test_main_down_without_aws_credentials_prints_one_line_without_a_traceback(t
     assert cli.main(["down", str(cluster_yaml)]) == 1
     err = capsys.readouterr().err
     assert err.strip().splitlines() == ["ray-vast down: no AWS credentials. Put AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in .env"]
+
+
+# --- a private image: the registry login ---------------------------------------------------------------------------------
+
+REGISTRY_TOKEN = "hush-registry-token-0123456789"
+IMAGE_LOGIN = f"-u me -p {REGISTRY_TOKEN} ghcr.io"
+
+
+@pytest.fixture
+def private_yaml(tmp_path, monkeypatch):
+    """A cluster YAML with a private image; its login is in the environment."""
+    path = tmp_path / "cluster.yaml"
+    path.write_text(yaml.safe_dump({**CLUSTER_YAML, "provider": {**CLUSTER_YAML["provider"], "image_login_env": "DOCKER_LOGIN"}}))
+    monkeypatch.setenv("DOCKER_LOGIN", IMAGE_LOGIN)
+    return path
+
+
+@pytest.mark.parametrize("value", [None, "", "  ", REGISTRY_TOKEN, f"docker login -u me -p {REGISTRY_TOKEN}",
+                                   "-u AWS -p  hush.dkr.ecr.us-west-2.amazonaws.com"])  # the `aws` command for the token failed
+def test_main_up_without_a_usable_image_login_names_the_field_and_creates_nothing(aws, home, fake_ssh, private_yaml, wheel, capsys, monkeypatch, value):
+    if value is None:
+        monkeypatch.delenv("DOCKER_LOGIN")
+    else:
+        monkeypatch.setenv("DOCKER_LOGIN", value)
+    fake_ssh.fake = FakeSsh()
+    assert main_up(private_yaml, wheel) == 1
+    out, err = capsys.readouterr()
+    assert "provider.image_login_env" in err and "-u <user> -p <token> <registry>" in err and err.count("\n") == 1
+    assert "DOCKER_LOGIN" not in out + err and "hush" not in out + err  # a user can put the token into the field by mistake
+    assert what_is_left(aws, FakeVast()) == [] and fake_ssh.fake.calls == []
+
+
+def test_main_up_logs_in_to_the_registry_before_the_build(aws, home, fake_ssh, private_yaml, wheel, capsys):
+    fake_ssh.fake = FakeSsh()
+    assert main_up(private_yaml, wheel) == 0
+    commands_run = [c[2] for c in fake_ssh.fake.calls]
+    [login] = [i for i, c in enumerate(commands_run) if " login " in c]
+    [build] = [i for i, c in enumerate(commands_run) if " build " in c]
+    assert commands_run[login] == "sudo docker login -u me --password-stdin ghcr.io"
+    assert fake_ssh.fake.calls[login][3] == REGISTRY_TOKEN
+    assert commands_run[0].startswith("cloud-init status") and 0 < login < build
+    assert commands_run[build] == f"sudo docker build -t ray-vast-{CLUSTER}:head /home/ubuntu/ray-vast-{CLUSTER}/build"
+    out, err = capsys.readouterr()
+    state = (home / ".ray-vast" / f"{CLUSTER}.json").read_text()
+    assert "hush" not in "\n".join(commands_run) + out + err + state
+
+
+def test_the_user_and_the_registry_stay_one_word_each_in_the_login_command(aws, private_yaml, wheel, tmp_path, monkeypatch):
+    user, registry = "me;id$(id)", "ghcr.io;id$(id)"
+    monkeypatch.setenv("DOCKER_LOGIN", f"-u {user} -p {REGISTRY_TOKEN} {registry}")
+    ssh = run_up(aws, private_yaml, wheel, tmp_path)
+    [login] = [c[2] for c in ssh.calls if " login " in c[2]]
+    (tmp_path / "sudo").write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+    (tmp_path / "sudo").chmod(0o755)
+    done = subprocess.run(["bash", "-c", login], env={"PATH": f"{tmp_path}:/usr/bin:/bin"}, capture_output=True, text=True, check=False)
+    assert done.stdout.splitlines() == ["docker", "login", "-u", user, "--password-stdin", registry]
+
+
+@pytest.mark.parametrize("reason, shown", [
+    ("Error response from daemon: Get \"https://ghcr.io/v2/\": denied: denied", "denied: denied"),
+    (f"bad password {REGISTRY_TOKEN}", "<hidden"),
+])
+def test_main_up_with_a_refused_registry_login_stops_with_the_reason_and_the_down_hint(aws, home, fake_ssh, private_yaml, wheel, capsys,
+                                                                                    reason, shown):
+    class Refuses(FakeSsh):
+        def run(self, ip, command, stdin=None, timeout=900):
+            if " login " in command:
+                raise commands.SshError(f"ssh {ip}: exit 1: {command}\n{reason}")
+            return super().run(ip, command, stdin, timeout)
+    fake_ssh.fake = Refuses()
+    assert main_up(private_yaml, wheel) == 1
+    out, err = capsys.readouterr()
+    assert "the login to the registry ghcr.io as the user me failed" in err and shown in err
+    assert f"Run `ray-vast down {private_yaml}` to remove what was created." in err
+    assert "hush" not in out + err
+    assert not any(" build " in c[2] for c in fake_ssh.fake.calls)
+
+
+def test_up_writes_the_image_login_for_the_provider_with_mode_600_before_the_head_starts(aws, private_yaml, wheel, tmp_path):
+    ssh = run_up(aws, private_yaml, wheel, tmp_path)
+    [write] = [i for i, c in enumerate(ssh.calls) if c[3] == IMAGE_LOGIN]
+    [start] = [i for i, c in enumerate(ssh.calls) if "docker run -d" in c[2]]
+    assert ssh.calls[write][2] == f"umask 077 && cat > /home/ubuntu/ray-vast-{CLUSTER}/secrets/image_login" and write < start
+    [config_text] = [c[3] for c in ssh.calls if c[2].endswith("cluster.yaml") and c[2].startswith("cat >")]
+    assert yaml.safe_load(config_text)["provider"]["image_login_env"] == "DOCKER_LOGIN" and "hush" not in config_text
+
+
+def test_up_without_image_login_env_makes_no_login_and_no_login_file(aws, cluster_yaml, wheel, tmp_path, monkeypatch):
+    monkeypatch.setenv("DOCKER_LOGIN", IMAGE_LOGIN)
+    ssh = run_up(aws, cluster_yaml, wheel, tmp_path)
+    assert not any(" login " in c[2] or "image_login" in c[2] for c in ssh.calls)

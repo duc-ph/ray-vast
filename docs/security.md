@@ -23,6 +23,7 @@ For the mechanisms, read [Enrollment and the join token](explanation/architectur
 | SSH key of the head (one EC2 key pair for each cluster) | Your laptop: `~/.ray-vast/<cluster_name>/ssh_key.pem`, mode 600. `down` deletes it and the key pair. | Your laptop user |
 | Join token (one for each candidate) | Provider memory; the instance env until enrollment | Read "The join token in the env" |
 | `CONTAINER_API_KEY` (vast key of one instance) | Worker: the bootstrap's memory and the instance env | Read "`CONTAINER_API_KEY` is readable by tasks" |
+| Registry login of a private image | Head, in two files with mode 600; vast, which gets it with each rental | Anyone with access to the head; vast; every host that you rent |
 | Job credentials (`runtime_env` `env_vars`) | Every worker that runs the job | Any code on those workers |
 
 ## Threats and defenses
@@ -31,6 +32,7 @@ For the mechanisms, read [Enrollment and the join token](explanation/architectur
 
 - The container command and the log hold no secrets.
 - The env holds only public values and the one-time join token.
+- For a private image, the request also holds the registry login, in its own field `image_login`. ray-vast does not put the login in the env or in the command.
 - ray-vast never logs `instance_api_key` from the create answer.
 
 **A fake head, or a man in the middle, sends a changed bootstrap or CA**
@@ -97,6 +99,7 @@ For the mechanisms, read [Enrollment and the join token](explanation/architectur
 A host has root access to the container. A malicious host can:
 
 - read the join token, the cluster token, the node key and cert, `CONTAINER_API_KEY`, and any credential that your jobs send to the worker;
+- read the registry login of a private image, because the host pulls the image, and read the image itself;
 - read and change your data and your results on that worker;
 - join the cluster as a valid node and run code on other nodes, as any node can.
 
@@ -133,7 +136,7 @@ If you think that the key leaked, replace it in the vast console.
 ### A task can read the head credentials
 
 A task can run on the head. `CPU: 0` on the head does not stop a task with `num_cpus=0`.
-Such a task can read the head credentials, including the vast key and the CA key. Run only code that you trust on this cluster.
+Such a task can read the head credentials, including the vast key, the CA key and the registry login of a private image. Run only code that you trust on this cluster.
 
 ### `CONTAINER_API_KEY` is readable by tasks
 
@@ -160,6 +163,17 @@ A DDoS or a connection flood can stop single workers. It cannot stop the cluster
 ### Job credentials go to every worker
 
 `runtime_env` `env_vars` are on every worker that runs the job. Do not use your main credentials. Use a separate IAM user with rights for one S3 prefix only.
+
+### The registry login goes to every host
+
+For a private image, `up` copies the registry login to the head. The provider sends it to vast with each rental, and the host pulls the image with it. So every host that you rent can read the login and the image, also a host that never becomes a worker.
+
+- Use a token that can only read. Limit it to the one repository if the registry allows it.
+- The head keeps the login in two files with mode 600 until `down`: `/home/ubuntu/ray-vast-<cluster_name>/secrets/image_login` for the provider, and `/root/.docker/config.json`, where Docker saves it.
+- The login is not in the environment of Ray on the head or in the settings of the head container.
+- ray-vast does not put the login in the environment of the worker container.
+- ray-vast does not show the login in its output, its log or the state file.
+- Delete the token in the registry when you do not need it any more.
 
 ### vast account SSH keys in the container
 

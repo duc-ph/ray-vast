@@ -49,16 +49,17 @@ ray-vast up cluster.yaml
 
 `up` does these steps:
 
-1. It reads and checks the YAML. It shows the warnings. It stops at once if the cluster already exists: an EC2 head with the cluster tag, or `~/.ray-vast/<cluster_name>.json`.
+1. It reads and checks the YAML. For a private image, it reads the registry login. It shows the warnings. It stops at once if the cluster already exists: an EC2 head with the cluster tag, or `~/.ray-vast/<cluster_name>.json`.
 2. It checks that the region has a default VPC. It creates the IAM policy `ray-vast-head-boundary` if it is missing (one time in each account). Then it makes the IAM role `ray-vast-<cluster_name>` with this policy as the permissions boundary. If the region has no default VPC, or the policy is missing and your user cannot create it, `up` stops here and makes nothing. Read [The boundary policy](iam.md#the-boundary-policy).
 3. It writes `~/.ray-vast/<cluster_name>.json` with the region.
 4. It makes the EC2 key pair `ray-vast-<cluster_name>` and saves the private key in `~/.ray-vast/<cluster_name>/ssh_key.pem` (mode 600).
 5. It makes the 5 security groups `ray-vast-<cluster_name>-0` … `-4`, the role policy and the instance profile. Group 0 gets one SSH rule for the public IP of your laptop.
 6. It starts the EC2 head: Ubuntu 24.04, the `instance_type` of the head node type, 60 GB gp3 disk, IMDSv2 required, no Elastic IP. User data installs Docker.
-7. It builds a derived image on the head: `provider.image` plus ray-vast. Read [Where the head gets ray-vast](#where-the-head-gets-ray-vast). It reads the Ray version of the image, and warns if it is not 2.59.
-8. It measures the image size. The size sets the pull limit of the workers.
-9. It copies the vast key to the head. It makes the CA, the cluster token and the head certificate on the head. The CA key never leaves the head.
-10. It starts the head container `ray-vast-head` and waits until `ray status` answers.
+7. For a private image, it logs in to the registry on the head.
+8. It builds a derived image on the head: `provider.image` plus ray-vast. Read [Where the head gets ray-vast](#where-the-head-gets-ray-vast). It reads the Ray version of the image, and warns if it is not 2.59.
+9. It measures the image size. The size sets the pull limit of the workers.
+10. It copies the vast key to the head, and the registry login of a private image. It makes the CA, the cluster token and the head certificate on the head. The CA key never leaves the head.
+11. It starts the head container `ray-vast-head` and waits until `ray status` answers.
 
 Output:
 
@@ -84,6 +85,7 @@ cluster <cluster_name> is up. Head IP <head ip>.
 Rules:
 
 - `up` reads the vast key from the first of these: the `VAST_API_KEY` environment variable, then `VAST_API_KEY` in `.env` in the current directory, then `~/.config/vastai/vast_api_key`. It sends the key to the head. The key is never in the YAML.
+- For a private image, `up` reads the registry login from the variable that `provider.image_login_env` names. If the variable is not usable, `up` stops before it makes anything. Read [Use a private image](../how-to/node-types.md#use-a-private-image).
 - `attach` and `dashboard` use the SSH key that `up` made. So run them on the machine that ran `up`.
 - `up` makes no vast rental. Workers start when a job needs them, or for `min_workers`.
 - After an AWS error, `up` prints `Run ray-vast down CLUSTER_YAML to remove what was created.`
@@ -203,6 +205,7 @@ Each command reads the file `.env` in the current directory. A line `NAME=value`
 |---|---|
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | The access key of your AWS user. |
 | `VAST_API_KEY` | The vast API key. If it is not set, ray-vast reads `~/.config/vastai/vast_api_key`. |
+| The name in `provider.image_login_env` | The registry login of a private image: `-u <user> -p <token> <registry>`. Only `up` reads it. |
 | `AWS_PROFILE` | An AWS profile, if you do not put the AWS keys in `.env`. Without the keys and without `AWS_PROFILE`, ray-vast uses the default AWS credentials. |
 
 ## Ray commands that do not work

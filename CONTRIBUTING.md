@@ -82,12 +82,14 @@ To debug, add `--keep-cluster`. The run keeps its clusters (it prints a `KEPT CL
 
 The release check (`tests/live/test_release.py`) runs the getting-started tutorial with ray-vast from PyPI. It runs only when you set `RAYVAST_LIVE_RELEASE=<version>`.
 
+The private image test (`tests/live/test_private_image_on_vast.py`) runs only when you set `RAYVAST_LIVE_PRIVATE_IMAGE=<image>` and `RAYVAST_LIVE_IMAGE_LOGIN="-u <user> -p <token> <registry>"`.
+
 ### Before a release
 
 A maintainer does these steps for each release, from a machine with Docker and the AWS and vast.ai credentials:
 
 1. Run the slow tests: `pytest -m slow -n 8`.
-2. Run the live tests: `pytest -m live tests/live -n 10`, and `pytest -m live tests --ignore tests/live`.
+2. Run the live tests: `pytest -m live tests/live -n 10`, and `pytest -m live tests --ignore tests/live`. The private image test is skipped without `RAYVAST_LIVE_PRIVATE_IMAGE` and `RAYVAST_LIVE_IMAGE_LOGIN`, so set both.
 3. Upload the release to PyPI.
 4. Run the release check: `RAYVAST_LIVE_RELEASE=<version> pytest -m live tests/live/test_release.py`.
 
@@ -105,7 +107,7 @@ Do steps 1 to 3 on the same commit. GitHub Actions does not run these steps.
 
 ### Secrets
 
-- Never write a secret in a test, a record or a log: the vast key, `CONTAINER_API_KEY`, the cluster token, the join tokens, AWS keys or private keys.
+- Never write a secret in a test, a record or a log: the vast key, `CONTAINER_API_KEY`, the cluster token, the join tokens, a registry login, AWS keys or private keys.
 - The live tests scan their own records for secrets at the end of each cluster and of the run. A hit fails the run.
 - Test data uses documentation addresses (`192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24`), never a real host's address.
 
