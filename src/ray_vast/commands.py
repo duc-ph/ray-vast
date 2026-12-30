@@ -376,7 +376,9 @@ def up(config_path, raw_config, session, ssh, *, wheel=None, vast_key, operator_
                 # A worker, or anyone on the path to it, controls the answer. A target over a limit is dropped. A busy Ray
                 # node gives about 2 MB, 8000 samples and 7 labels.
                 "body_size_limit": "20MB", "sample_limit": 50000, "label_limit": 30, "follow_redirects": False,
-                "file_sd_configs": [{"files": ["/tmp/ray/prom_metrics_service_discovery.json"]}],
+                # The file is a symlink into the session directory of Ray. Prometheus does not see a change behind a symlink:
+                # it reads the file again only at this interval (default 5 min).
+                "file_sd_configs": [{"files": ["/tmp/ray/prom_metrics_service_discovery.json"], "refresh_interval": "15s"}],
                 "relabel_configs": [
                     {"source_labels": ["__address__"], "target_label": "instance"},
                     {"source_labels": ["__address__"], "regex": re.escape(head_ip) + r":(\d+)",
