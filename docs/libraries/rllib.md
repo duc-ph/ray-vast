@@ -101,3 +101,5 @@ Read [Threads](many-tasks.md#threads).
     ```
 
 3. **The worker logs.** Open the dashboard (http://127.0.0.1:8265) and the **Logs** tab. Choose the worker. Look for `No available ports` in its `worker-*.err` files.
+
+4. **A job with 2 or more learners on GPUs fails with `peer access is not supported between these two devices`.** Read [A multi-GPU job fails with this error](../how-to/troubleshoot.md#a-multi-gpu-job-fails-with-peer-access-is-not-supported-between-these-two-devices).
