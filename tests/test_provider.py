@@ -538,9 +538,9 @@ def test_orphan_sweep_destroys_an_unknown_labelled_instance_and_not_other_labels
     assert any(r.getMessage() == "sweep: destroying instance 7 with label ray-vast:c1" for r in caplog.records)
 
 
-def test_a_reconcile_pass_during_a_create_call_keeps_the_instance_that_is_not_recorded_yet(env, monkeypatch):
-    env.vast.offers = [offer(1, 11)]
-    p = env.make(candidate_factor=1)
+def test_reconcile_passes_during_a_create_call_keep_the_instances_that_are_not_recorded_yet(env, monkeypatch):
+    env.vast.offers = [offer(1, 11), offer(2, 12)]
+    p = env.make(candidate_factor=2)
     rent = env.vast.create_instance
 
     def rent_then_reconcile(*args, **kwargs):
@@ -550,8 +550,10 @@ def test_a_reconcile_pass_during_a_create_call_keeps_the_instance_that_is_not_re
 
     monkeypatch.setattr(env.vast, "create_instance", rent_then_reconcile)
     create(p)
-    assert env.vast.calls[-2:] == ["create_instance", "list_instances"]  # the pass ran and sent no destroy call
-    assert instance_ids(env) == [101] and 101 in p.state.candidates
+    p.reconcile_once()  # a slot dropped during the call would end its instances in this pass
+    calls = env.vast.calls[env.vast.calls.index("create_instance"):]
+    assert calls == ["create_instance", "list_instances"] * 2 + ["list_instances"]  # no destroy call
+    assert instance_ids(env) == [101, 102] and set(p.state.candidates) == {101, 102}
 
 
 def test_two_workers_on_one_ip_share_one_rule(env):
