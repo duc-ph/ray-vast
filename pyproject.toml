@@ -20,7 +20,7 @@ Changelog = "https://duc-ph.github.io/ray-vast/reference/changelog/"
 Issues = "https://github.com/duc-ph/ray-vast/issues"
 
 [project.optional-dependencies]
-test = ["pytest", "pytest-timeout", "pytest-xdist", "moto[server]", "responses", "freezegun", "build", "hatchling", "twine", "awscli", "ruff==0.17.8"]
+test = ["pytest", "pytest-timeout", "pytest-xdist", "moto[server]", "responses", "freezegun", "build", "hatchling", "twine", "awscli", "ruff==0.17.8", "mkdocs-material==9.7.7"]
 
 [project.scripts]
 ray-vast = "ray_vast.cli:main"
@@ -46,6 +46,7 @@ timeout = 300
 
 [tool.ruff]
 line-length = 120
+extend-include = ["scripts/dev"]
 src = ["src", "tests", "tests/live", "tests/live/jobs"]
 
 [tool.ruff.lint.per-file-ignores]

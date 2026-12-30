@@ -2,108 +2,96 @@
 
 ## Set up
 
-Work on a Linux box with Docker. Install the package in editable mode, with the test extras:
+Work on a Linux box with Docker, git, [uv](https://docs.astral.sh/uv/) and the [GitHub CLI](https://cli.github.com/) (`gh`).
+`scripts/dev` has one command for each step of a change. It works on the worktree that holds the script, from any directory.
+A command exits with 0 only when all of its work is done. `scripts/dev <command> --help` shows the options.
 
 ```
-pip install -e '.[test]'
+scripts/dev worktree my-change    # a branch from origin/main, its own worktree and its own .venv
 ```
 
-Run all commands in this file from the repository root.
+Without a worktree, run `uv venv` and `uv pip install -e '.[test]'` in your clone. `scripts/dev` uses the `.venv` directory.
+The `test` extra in `pyproject.toml` has the only version pins of ruff and mkdocs-material.
 
-## Pull requests
+## Make a change
 
-GitHub Actions runs these checks on each pull request and on each push to `main` (`.github/workflows/tests.yml`):
+```
+scripts/dev check                            # ruff, the text check, the docs build, the fast tests
+scripts/dev check tests/test_provider.py     # the same, with only these tests
+scripts/dev slow                             # once, before you finish
+scripts/dev ship --title "..." --body-file body.md
+```
 
-- The fast tests on Python 3.10, 3.11, 3.12 and 3.13 with the newest Ray for that Python version, and on Python 3.11 with Ray 2.59.
-- The slow worker tests on one Python version: `pytest -m "not live" tests/test_worker_bootstrap.py`. They need no Docker.
-- Ruff.
+- `check` needs no Docker, no AWS key and no vast key.
+- `lint-text` (a part of `check`) finds internal test IDs, links to private repositories, and em dashes and history words in the docs.
+- `ship` rebases on `origin/main`, pushes, opens the pull request, and waits for the checks of this commit. Then it merges with squash, and removes the branch and its worktree. Without merge rights, use `ship --no-merge`. It needs push rights on this repository. From a fork, push and open the pull request with `gh`.
+
+GitHub Actions (`.github/workflows/tests.yml`) runs `ruff`, `docs`, `text` and these tests on each pull request:
+
+- The fast tests on Python 3.10 to 3.13 with the newest Ray, and on Python 3.11 with Ray 2.59.
+- The slow worker tests (`tests/test_worker_bootstrap.py`).
 
 The checks use no secrets. They do not run the other slow tests or the live tests.
 
-Run ruff before you push. The `test` extra installs the version that the check uses:
-
-```
-ruff check .
-```
-
-To change the ruff version, change the pin in the `test` extra of `pyproject.toml`. There is no other pin.
-
 ## Tests
 
-The tests are in `tests/`. A test file is named for the part that it tests, for example `tests/test_provider.py`.
-The tests that use real AWS or vast.ai are in `tests/live/`.
-
-| Marker | Meaning | Default run |
+| Marker | Meaning | Command |
 |---|---|---|
-| (none) | Fast. No process, container or real timer. | Runs |
-| `slow` | Starts processes, Docker containers or a local Ray cluster, or waits on real timers. No cost. | Skipped |
-| `live` | Uses real AWS or vast.ai. It can cost money. | Skipped |
+| (none) | Fast. No container and no long wait. About 2 minutes. | `scripts/dev check` |
+| `slow` | Containers, a local Ray cluster or real timers. It needs Docker. No cost. | `scripts/dev slow` |
+| `live` | Real AWS or vast.ai (`tests/live/`). It can cost money. | `scripts/dev live` |
 
-### Fast run
+### Rules
 
-Use the fast run while you change code. It takes about 2 minutes.
+- Each test names a failure that no other test catches. Do not write a test that repeats a setting.
+- Test the behavior at a public interface. Use fakes only for vast, AWS, the clock and randomness.
+- Name a test file for the part that it tests, for example `tests/test_provider.py`.
 
-```
-pytest
-```
+### Rules for slow tests
 
-### Slow run
+- `scripts/dev slow` does not start while another pytest of this repository runs. The runs take each other's ports.
+- A test that runs longer than 300 s fails (`pytest-timeout`). A test that needs more time sets its own `@pytest.mark.timeout`.
+- Start each process in a new session. Kill the whole process group in a finalizer. A session check fails the run if a process or a container is left.
+- Container names start with `<family>-<pid>-`. Put a new family into `FAMILIES` in `tests/fakes/containers.py`. Each run removes its own containers and those of dead runs, never those of a live run.
+- The bootstrap tests set `RAYVAST_DIR` to a temporary directory.
 
-Use the slow run once before you finish. It needs Docker. It costs nothing. It takes about 30 minutes with `-n 8`.
+### Live tests
 
-```
-pytest -m slow -n 8
-```
-
-The slow run includes the local cluster tests (`tests/test_local_cluster.py`). They run a Ray head and Ray workers as Docker containers on one box. A fake vast server rents the containers.
-
-### Live run
-
-The live tests prove the claims of the docs on real AWS and vast.ai. Read the docstring of each module in `tests/live/` before you run it. The docstring gives the time and the cost.
-
-You need:
+The live tests prove the claims of the docs. The docstring of each module in `tests/live/` gives the time and the cost. You need:
 
 - An AWS profile with admin rights (`RAYVAST_LIVE_PROFILE`, default `default`).
 - A vast.ai API key (`VAST_API_KEY` or `~/.config/vastai/vast_api_key`).
 
 ```
-pytest -m live tests/live -n 10                          # all cluster tests, the clusters in parallel
-pytest -m live tests/live/test_cluster_on_aws.py -n 4    # AWS only, no vast rental
-python tests/live/summarize.py                           # the table of today's run
+scripts/dev live                                        # all cluster tests, 5 clusters at a time
+scripts/dev live tests/live/test_cluster_on_aws.py      # AWS only, no vast rental
+scripts/dev live --keep-cluster tests/live/<file>       # to debug: the next run uses the same clusters
 ```
 
-Always give `tests/live` or a file in it, so that pytest loads `tests/live/conftest.py` in every process. A few other `live` tests check single API calls outside a cluster: `pytest -m live tests --ignore tests/live`.
+- First, a free preflight looks for old resources, the vast credit, the EC2 quota and a package that builds. A failed check stops the command.
+- Stop a run with Ctrl-C one time, and wait. The clusters end first. Do not stop a parallel `pytest -m live` run directly: pytest-xdist kills its processes before the clusters end.
+- The run also stops when the vast credit is below `--min-credit`.
+- Each test writes its record to `test-results/<UTC date>/<test name>/`. `--results-dir` changes the root.
+- Do the final run without `--keep-cluster`. That run ends the kept clusters.
+- Give `tests/live` or a file in it. A few `live` tests check single API calls outside a cluster: `pytest -m live tests --ignore tests/live`.
+- The private image test runs only with `RAYVAST_LIVE_PRIVATE_IMAGE=<image>` and `RAYVAST_LIVE_IMAGE_LOGIN="-u <user> -p <token> <registry>"`.
 
-`-n N` runs the tests in N processes (pytest-xdist). All tests of one cluster run in one process, so each cluster has one `up` and one `down`. The clusters run at the same time.
+To try one script on one rented machine:
 
-Each test writes `test-results/<UTC date>/<test name>/result.json` and its evidence. `--results-dir DIR` changes the root. The cluster fixtures run `ray-vast up` once and `ray-vast down` at the end, also after a failure or Ctrl-C. Each run ends with a vast label sweep and an AWS check of the test names.
+```
+scripts/dev vast-run probe.py --query '{"gpu_name": {"eq": "RTX 4090"}}' --gpus 1 --max-price 0.5
+```
 
-To debug, add `--keep-cluster`. The run keeps its clusters (it prints a `KEPT CLUSTER` line for each), and the next run with the option uses them again. Do the final run without the option. That run ends the kept clusters and makes new ones.
-
-The release check (`tests/live/test_release.py`) runs the getting-started tutorial with ray-vast from PyPI. It runs only when you set `RAYVAST_LIVE_RELEASE=<version>`.
-
-The private image test (`tests/live/test_private_image_on_vast.py`) runs only when you set `RAYVAST_LIVE_PRIVATE_IMAGE=<image>` and `RAYVAST_LIVE_IMAGE_LOGIN="-u <user> -p <token> <registry>"`.
+It prints the log and exits with the exit code of the script. It destroys the rental after an error, Ctrl-C and SIGTERM. It cannot do so after SIGKILL or a power loss: then destroy the instance with the label `ray-vast-test-<date>-run-<random>` yourself. Put no secret in the script, because vast stores the command. Do not use it during `scripts/dev live`: the end of a live run destroys all instances with the test label of the day.
 
 ### Before a release
 
-A maintainer does these steps for each release, from a machine with Docker and the AWS and vast.ai credentials:
+A maintainer does these steps. Do steps 1 to 3 on the same commit.
 
-1. Run the slow tests: `pytest -m slow -n 8`.
-2. Run the live tests: `pytest -m live tests/live -n 10`, and `pytest -m live tests --ignore tests/live`. The private image test is skipped without `RAYVAST_LIVE_PRIVATE_IMAGE` and `RAYVAST_LIVE_IMAGE_LOGIN`, so set both.
+1. Run `scripts/dev slow`.
+2. Set the two private image variables. Run `scripts/dev live`, and `pytest -m live tests --ignore tests/live`.
 3. Upload the release to PyPI.
-4. Run the release check: `RAYVAST_LIVE_RELEASE=<version> pytest -m live tests/live/test_release.py`.
-
-Do steps 1 to 3 on the same commit. GitHub Actions does not run these steps.
-
-### Rules for slow tests
-
-- Mark a slow test with `@pytest.mark.slow`.
-- A test that runs longer than 300 s fails (`pytest-timeout`). A test that needs more time sets its own `@pytest.mark.timeout`.
-- Every test that starts a process starts it in a new session. A finalizer kills the whole process group.
-- A session check fails the run if a test leaves a process or a container behind.
-- Container names start with `<family>-<pid>-`. The session check removes only the containers of its own run. So runs can overlap.
-- A killed run cannot remove its containers. So each run removes the `rvworker-` and `rvlocal-` containers of dead pids at its start. It also removes its own containers at exit, after Ctrl-C and on SIGTERM (`tests/fakes/containers.py`). It never removes the containers of a live pid. A new container family must go into `FAMILIES` there.
-- The bootstrap tests set `RAYVAST_DIR` to a temporary directory, so runs can overlap.
+4. Run the release check: `RAYVAST_LIVE_RELEASE=<version> scripts/dev live tests/live/test_release.py`. It runs the getting-started tutorial with ray-vast from PyPI.
 
 ### Secrets
 
@@ -115,17 +103,7 @@ Do steps 1 to 3 on the same commit. GitHub Actions does not run these steps.
 
 The user docs are a MkDocs Material site. The source is in `docs/`. The configuration is in `mkdocs.yml`.
 
-Install the tool:
-
-```
-pip install mkdocs-material==9.7.7
-```
-
-Build the site. The build must pass with `--strict`:
-
-```
-mkdocs build --strict -d /tmp/ray-vast-site
-```
+`scripts/dev check` builds the site with `--strict`.
 
 Preview the site at http://127.0.0.1:8000:
 
