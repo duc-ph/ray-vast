@@ -7,7 +7,7 @@
 | Head container, all output | `ray-vast attach cluster.yaml`, then `sudo docker logs ray-vast-head` |
 | Provider and head server | `sudo docker exec ray-vast-head cat /tmp/ray/session_latest/logs/monitor.log` |
 | Ray logs of the workers | The Ray dashboard (http://127.0.0.1:8265, through `ray-vast dashboard`) |
-| Worker bootstrap (the start line, failed heartbeats) | The vast console (the instance's log), or `vastai logs <instance id>`. Only while the instance exists. |
+| Worker bootstrap (the start line, failed heartbeats) | The vast console (the instance's log), or `vastai logs <instance id>`. You can read it only while the instance exists. |
 | Job output | `ray job logs <job id>`, or the dashboard |
 
 The provider and the head server write to `monitor.log`. It has these lines:
@@ -28,10 +28,10 @@ The head container logs in the local time zone of the head.
 ## A worker never arrives
 
 1. **Check the demand.** Run `sudo docker exec ray-vast-head ray status` on the head. Look at "Pending" and "Recent failures".
-2. **Check the offers.** A narrow offer query can match no offer. `verified` and `datacenter` in the offer query remove many offers. In `monitor.log`, look for `no rentable offer matches the node type query`. Make the query wider.
+2. **Check the offers.** A narrow offer query may match no offer. `verified` and `datacenter` in the offer query remove many offers. In `monitor.log`, look for `no rentable offer matches the node type query`. Make the query wider.
 3. **Check the budget.** Look for `every matching offer would pass max_dollars_per_hour`. Raise the budget or choose cheaper GPUs.
 4. **Check the enrollment.** Look for `enroll refused` and `ending instance`. A host can fail a host check (egress IP, capabilities, own network namespace, `/dev/shm`, the identity ports, the CPU or GPU count). The provider puts the host on the blocklist for this cluster and rents another one.
-5. **Check the pull time.** A big image on a slow host can pass the pull limit. Add `inet_down: {gte: 500}` to the query. Read [Image size and the pull limit](node-types.md#image-size-and-the-pull-limit).
+5. **Check the pull time.** The pull of a big image on a slow host can take longer than the pull limit. Add `inet_down: {gte: 500}` to the query. Read [Image size and the pull limit](node-types.md#image-size-and-the-pull-limit).
 
 ### `LaunchFailed` in `ray status`
 
@@ -120,8 +120,8 @@ WARNING ... worker slot-3-a1b2c3 (instance 27145501, ip 203.0.113.7) is at its p
 
 The head writes the line for a worker in these cases:
 
-- The refused count goes up. At most once a minute.
-- All worker ports are in use, or the pids are above 90 % of the limit. At most once in 5 minutes.
+- The refused count goes up. The head writes this line at most once a minute.
+- All worker ports are in use, or the pids are above 90 % of the limit. The head writes this line at most once in 5 minutes.
 
 ### The start line of the worker
 
@@ -151,9 +151,9 @@ bootstrap: limits: pids.max 1280 (cgroup v1), cpus 5, processes at once 10, work
 | Ray Serve | [Ray Serve](../libraries/serve.md#settings) |
 | RLlib | [RLlib](../libraries/rllib.md#settings) |
 
-Your own threads count too, also when worker ports are free. Use fewer threads in each task, for example a small `DataLoader` `num_workers`. Look for code that sets a high thread count, for example `torch.set_num_threads()`. Read [Threads](../libraries/many-tasks.md#threads).
+Your own threads count too, even when worker ports are free. Use fewer threads in each task, for example a small `DataLoader` `num_workers`. Look for code that sets a high thread count, for example `torch.set_num_threads()`. Read [Threads](../libraries/many-tasks.md#threads).
 
-Or rent hosts with fewer cores, so that one worker gets less work. Add an upper bound to `cpu_cores_effective` in the node type's `offer_query`, for example `cpu_cores_effective: {gte: 5, lte: 24}` for a node type with `CPU: 4`. Keep `gte` at least the larger of `CPU` and 5. Read [Choose node types and GPU images](node-types.md).
+You can also rent hosts with fewer cores, so that one worker gets less work. Add an upper bound to `cpu_cores_effective` in the node type's `offer_query`, for example `cpu_cores_effective: {gte: 5, lte: 24}` for a node type with `CPU: 4`. Keep `gte` at least the larger of `CPU` and 5. Read [Choose node types and GPU images](node-types.md).
 
 ## An actor hangs or fails with a misleading error
 

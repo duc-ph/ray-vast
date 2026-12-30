@@ -17,7 +17,7 @@ source .venv/bin/activate
 pip install ray-vast "ray[default]==2.59.*"
 ```
 
-Keep the Ray pin: Ray on your laptop must match Ray in the cluster image.
+Keep the Ray pin. Ray on your laptop must match Ray in the cluster image.
 
 ## 2. Set up AWS { #aws-setup }
 
@@ -54,7 +54,7 @@ Edit `cluster.yaml`. Set the region of the head and your budget:
 --8<-- "src/ray_vast/examples/gpu-24gb.yaml"
 ```
 
-The fields are in [Configuration](reference/configuration.md). Other examples: `gpu-80gb.yaml` and `cpu-heavy.yaml`.
+The fields are in [Configuration](reference/configuration.md). The other examples are `gpu-80gb.yaml` and `cpu-heavy.yaml`.
 
 ## 5. Start the cluster
 

@@ -62,12 +62,12 @@ serve.run(Model.bind(), route_prefix="/")
 | `num_replicas` (or `max_replicas` of `autoscaling_config`) | 10 for each worker | *N* × workers |
 
 - With `num_cpus` = `CPU` / *N*, Ray puts at most *N* replicas on one worker. So you do not need `max_replicas_per_node`.
-- Each worker also runs a Serve proxy. *N* already leaves room for it.
+- Each worker also runs a Serve proxy. *N* leaves room for it.
 - We tested 10 replicas on a worker with *N* = 10. All replicas started and answered.
 
 ## Threads
 
-- A replica with a FastAPI ingress has 50 threads. The threads of your model come on top. ray-vast leaves room for this, so *N* replicas stay under the process limit.
+- A replica with a FastAPI ingress has 50 threads. The threads of your model add to this number. ray-vast leaves room for this, so *N* replicas stay under the process limit.
 
 Read [Threads](many-tasks.md#threads).
 

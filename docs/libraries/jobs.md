@@ -63,8 +63,8 @@ ray job submit --working-dir . \
 
 Or put the same settings in a file, and pass `--runtime-env runtime_env.yaml`.
 The driver runs on the head, so pip installs the packages on the head too.
-Each worker installs the packages when it first runs a task of the job. A new worker installs them again. The first torch install took about 4–5 minutes.
-For packages that every job needs, build them into the image. Read [Your own image](../how-to/node-types.md#your-own-image).
+Each worker installs the packages when it first runs a task of the job. A new worker installs them again. The first torch install took about 4 to 5 minutes.
+If every job needs a package, build it into the image. Read [Your own image](../how-to/node-types.md#your-own-image).
 Do not install another `ray` version with `pip`.
 
 ### Pass credentials to the job
@@ -84,7 +84,7 @@ ray job submit --working-dir . \
 
 ### Ask for GPUs
 
-Ask for GPUs in your tasks and actors, as usual (`@ray.remote(num_gpus=1)`).
+Ask for GPUs in your tasks and actors (`@ray.remote(num_gpus=1)`).
 The autoscaler then rents a worker of a node type that has a GPU.
 The head has `CPU: 0`. So every task and actor with resources runs on a vast worker.
 
@@ -108,7 +108,7 @@ The tasks and actors of the job run on the workers. Each worker runs a limited n
 |---|---|
 | `ray.init("ray://...")` from your laptop. ray-vast does not open the Ray client port (10001). | Use `ray job submit` or `JobSubmissionClient`. |
 | `ray up`, `ray attach`, `ray exec`, `ray rsync-*`. | Use the `ray-vast` commands, `--working-dir` and `runtime_env`. |
-| Results on a worker's disk. Ray removes idle workers, and a worker destroys itself when it loses the head. | Write results, checkpoints and logs to cloud storage (for example S3). |
+| Results on a worker's disk. Ray removes idle workers, and a worker destroys itself when it loses the connection to the head. | Write results, checkpoints and logs to cloud storage (for example S3). |
 | A local output path (for example `/tmp/out`). The files stay on each worker. | Write shared output to a cloud bucket. |
 | A library that opens its own connections between workers on other ports. Only the identity ports of each worker (at most 64) are open. | Keep that work on one worker. |
 

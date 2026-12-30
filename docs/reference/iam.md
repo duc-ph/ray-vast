@@ -34,7 +34,7 @@ This is true also if somebody changes the role's own policy later.
 ```
 
 `up` creates the policy from this file when it is missing. Your user needs `iam:CreatePolicy` for this. An admin user has it. A restricted user does not have it.
-Then an admin creates the policy once in the account, with the AWS CLI:
+For a restricted user, an admin creates the policy once in the account, with the AWS CLI:
 
 ```bash
 IAM_DIR="$(python -c 'import ray_vast, os; print(os.path.dirname(ray_vast.__file__))')/iam"
@@ -54,9 +54,9 @@ A restricted user can do only what ray-vast needs. It has the policy `ray-vast-u
 - IAM: make and delete roles and instance profiles with names `ray-vast-*`.
 - IAM: make a role or change its policy only with the boundary `ray-vast-head-boundary`.
 - IAM: pass the roles `ray-vast-*` only to EC2.
-- No `iam:CreatePolicy`. A user that can create policies can also create an admin policy.
+- The user does not have `iam:CreatePolicy`. A user that can create policies can also create an admin policy.
 
-So the user cannot make a role with more permissions than the boundary. A live test proved it: `iam:CreateRole` without the boundary, or with another boundary, was denied.
+So the user cannot make a role with more permissions than the boundary. In a live test, AWS denied `iam:CreateRole` without the boundary, and with another boundary.
 
 ```json
 --8<-- "src/ray_vast/iam/ray-vast-user.json"
@@ -64,7 +64,7 @@ So the user cannot make a role with more permissions than the boundary. A live t
 
 To make the user:
 
-1. As an admin, create [the boundary policy](#the-boundary-policy) (above).
+1. As an admin, create [the boundary policy](#the-boundary-policy).
 2. As an admin, create the policy `ray-vast-user`, the user, and an access key:
 
     ```bash
@@ -82,7 +82,7 @@ To make the user:
 
 3. Put this key in `.env`, as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`. Read [Set up AWS](../getting-started.md#aws-setup).
 
-In the AWS console, step 2 is: **IAM**, **Policies**, **Create policy**, **JSON**, paste `ray-vast-user`. Then **Users**, **Create user** `ray-vast` without console access, **Attach policies directly**, `ray-vast-user`. Then open the user, **Security credentials**, **Create access key**, **Command Line Interface (CLI)**.
+You can also do step 2 in the AWS console. Open **IAM**, **Policies**, **Create policy**, **JSON**, and paste the policy `ray-vast-user`. Then open **Users**, **Create user**, and make the user `ray-vast` without console access. Choose **Attach policies directly**, and select `ray-vast-user`. Then open the user, and choose **Security credentials**, **Create access key**, **Command Line Interface (CLI)**.
 
 ## The actions of your AWS user
 
@@ -140,7 +140,7 @@ It has one inline policy, `head`:
 ```
 
 So the head can only add and remove rules in the 5 groups of its cluster, and describe EC2.
-The provider on the head uses it to allow each worker IP.
+The provider on the head uses the role to allow each worker IP.
 
 The instance profile `ray-vast-<cluster_name>` holds the role. The head requires IMDSv2.
 

@@ -25,16 +25,16 @@ So one task for each CPU always fits.
 You need the settings of the library pages only in these cases:
 
 - You start many tasks or actors with `num_cpus` below 1.
-- You start many actors with the default options. An actor needs 1 CPU to start, but it holds 0 CPUs while it runs. So Ray does not limit the number of these actors on a worker.
+- You start many actors with the default options. Such an actor needs 1 CPU to start, but it holds 0 CPUs while it runs. So Ray does not limit the number of these actors on a worker.
 - A node type has `CPU` above 54. `ray-vast up` warns about this.
-- A library case that its page names. For example, a Ray Tune trial that starts its own tasks.
+- You have a case that a library page names, for example a Ray Tune trial that starts its own tasks.
 
 ## What happens when there are too many
 
 The worker does not crash. The work waits:
 
 - A task waits for a free process. The job takes longer.
-- An actor that waits can hang. Or it fails with `Failed to startup worker after retrying 5 times`. This error does not name the cause.
+- An actor that waits can hang or fail with `Failed to startup worker after retrying 5 times`. This error does not name the cause.
 - A job that needs more processes at the same time than *N* can hang. For example, a Ray Data `groupby` needs its map tasks and its aggregators at the same time.
 
 The head writes a WARNING in its log when a worker is full. Read [A worker is at its process limit](../how-to/troubleshoot.md#a-worker-is-at-its-process-limit).
@@ -54,7 +54,7 @@ The process limit of a vast container also counts threads and child processes. r
 
 - Keep each process under about 60 threads.
 - Give your own thread pools a fixed size, for example `ThreadPoolExecutor(max_workers=4)`. The default of Python is the number of CPUs that the container sees, plus 4.
-- A vast container often sees all the CPUs of the host (for example 384), not its CPU share (for example 46 cores). Thread pools that size themselves by the visible CPUs can get too big.
+- A vast container often sees all the CPUs of the host (for example 384), not its CPU share (for example 46 cores). A thread pool that takes its size from the visible CPUs can get too big.
 - Ray sets `OMP_NUM_THREADS` for each task and actor. PyTorch and the CPU pool of Arrow use it. So these libraries stay small with Ray's defaults.
 - Keep child processes few and small, for example a small `DataLoader` `num_workers`.
 

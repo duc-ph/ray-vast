@@ -1,6 +1,6 @@
 # ray-vast
 
-(This document is a work in progress)
+This document is a work in progress.
 
 ray-vast runs a Ray cluster with the head on AWS EC2 and the workers on [vast.ai](https://vast.ai/).
 You keep the normal Ray workflow. Only the cluster commands change: `ray-vast up`, `ray-vast dashboard` and `ray-vast down`.
@@ -11,7 +11,7 @@ Usually, all nodes of a Ray cluster come from one cloud provider, such as AWS, G
 
 vast.ai is a market with cheaper GPUs. But vast instances have many constraints:
 
-- An instance is not a VM. It is a container on a host machine. Many renters (co-tenants) can share one host.
+- An instance is not a VM. It is a container on a host. Many renters (co-tenants) can share one host.
 - The instances communicate over the internet, not over a private network.
 - An instance can stop at any time. Its IP address can change.
 - The number of ports and the number of processes and threads have hard limits.
@@ -19,9 +19,9 @@ vast.ai is a market with cheaper GPUs. But vast instances have many constraints:
 ## What ray-vast does
 
 - It implements a Ray autoscaler that works with these constraints.
-- It solves the communication between the nodes over the internet.
+- It lets the nodes communicate over the internet.
 - No critical endpoint is accessible without credentials. All traffic is encrypted. Co-tenants on the same host cannot read it.
-- It evaluates the Ray libraries on vast: Core, Data, Train, Tune, Serve and RLlib. Read the results in [Ray libraries](libraries/index.md).
+- We evaluated the Ray libraries on vast: Core, Data, Train, Tune, Serve and RLlib. Read the results in [Ray libraries](libraries/index.md).
 
 The vast host has root access to the worker container. Read the [Security model](security.md) before you use private data.
 
@@ -50,7 +50,7 @@ flowchart LR
 4. The enrolled candidate is now a worker. It joins Ray and runs your tasks.
 5. Ray removes an idle worker after `idle_timeout_minutes`. A worker that loses the head destroys itself.
 
-Read [Architecture](explanation/architecture.md) for the full picture.
+Read [Architecture](explanation/architecture.md) for the details.
 
 ## Links
 
@@ -58,5 +58,5 @@ Read [Architecture](explanation/architecture.md) for the full picture.
 - [Submit jobs](libraries/jobs.md) and [Ray libraries](libraries/index.md): run your work.
 - [How-to guides](how-to/node-types.md): choose GPUs, control cost, troubleshoot.
 - [Reference](reference/cli.md): the CLI, the configuration, the limits.
-- [How it works](explanation/architecture.md): the architecture, enrollment, the watchdog. And the [security model](security.md).
+- [How it works](explanation/architecture.md): the architecture, enrollment, the watchdog and the [security model](security.md).
 - Source code: [github.com/duc-ph/ray-vast](https://github.com/duc-ph/ray-vast).

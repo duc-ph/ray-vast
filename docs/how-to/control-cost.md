@@ -27,7 +27,7 @@ The limit is for one cluster, per hour. It is not a total spend limit.
 idle_timeout_minutes: 5
 ```
 
-A short timeout saves money. A long timeout keeps warm workers for the next job.
+A short timeout saves money. A long timeout keeps idle workers for the next job.
 
 ## Limit the cluster size
 
@@ -47,7 +47,7 @@ provider:
   candidate_factor: 1
 ```
 
-Then a bad host costs a retry, and a worker can arrive later.
+Then a host that fails costs a retry, and a worker can arrive later.
 
 ## Keep verified and datacenter in the offer query
 

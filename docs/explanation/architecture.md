@@ -67,7 +67,7 @@ Read [Enrollment and the join token](#enrollment-and-the-join-token) and [Worker
 
 A vast container is behind NAT. vast maps some host ports into the container.
 
-Each worker asks vast for up to 64 ports: the identity ports from 70000 up. The count is the smaller of 64 and the offer's `direct_port_count`. vast gives a host port P for each, and maps P to the same P in the container.
+Each rental asks vast for up to 64 ports: the identity ports from 70000 up. The count is the smaller of 64 and the offer's `direct_port_count`. vast gives a host port P for each, and maps P to the same P in the container.
 Ray advertises the public IP of the host and the ports P. So other nodes reach the worker directly.
 
 | Identity port | Use |
@@ -81,7 +81,7 @@ Ray advertises the public IP of the host and the ports P. So other nodes reach t
 | 70006 up to 70063 | Ray worker processes: the mapped identity ports minus 6, at most 58 (fewer with a process limit) |
 
 The provider adds `direct_port_count >= 10 + min(CPU, 54)` to every offer query: the 6 fixed ports, 4 ports for the helper processes of the Ray libraries, and one port for each CPU. A host with 20 direct ports gives 20 identity ports, so at most 14 worker ports.
-Before a candidate enrolls, the head connects to all its identity ports from outside (the port check).
+Before a candidate enrolls, the head connects to all identity ports of the candidate from outside (the port check).
 
 ## The networking shim
 
@@ -172,8 +172,8 @@ sequenceDiagram
     - the container has its own network namespace;
     - `/dev/shm` is empty.
 5. **Enroll.** The bootstrap tests hairpin NAT. Read [Workers on one public IP](#workers-on-one-public-ip). Then it sends `POST /enroll` with its instance ID, the join token, the check results and its port map. The request also has its CPU affinity, its CPU quota, its GPU count and the hairpin result.
-6. **Head checks.** The head accepts the request only for a known candidate, from its own public IP, with its own join token, once. Then it checks the host check results, the GPU count and the CPU cores. Then it connects to all its identity ports from outside (the port check). Then it checks the IP: an IP without hairpin NAT takes one worker only.
-7. **Secrets.** If a slot of the node type is free, the head makes a node key and certificate. It answers with the certificate, the key, the cluster token, the shim and the Ray parameters (the GCS address and the `CPU` of the node type). The worker already has the CA: it pinned it in step 3.
+6. **Head checks.** The head accepts the request only for a known candidate, from its own public IP, with its own join token, once. Then it checks the host check results, the GPU count and the CPU cores. Then it connects to all identity ports of the candidate from outside (the port check). Then it checks the IP: an IP without hairpin NAT takes one worker only.
+7. **Secrets.** If a slot of the node type is free, the head makes a node key and certificate. It answers with the certificate, the key, the cluster token, the shim and the Ray parameters (the GCS address and the `CPU` of the node type). The worker already has the CA, because it pinned the CA in step 3.
 8. **Ray.** The bootstrap removes the secrets from Ray's environment, and starts Ray. Ray joins the head with TLS and the token.
 
 ### The join token
@@ -185,7 +185,7 @@ The join token proves that an `/enroll` request comes from the instance that the
 - The head compares tokens in constant time.
 - Nobody logs the token. The bootstrap removes it from the environment of Ray.
 
-Who can read the token: your vast account, your own workers, and the host of the candidate. Co-tenants and the internet cannot. Read [Security model](../security.md).
+Your vast account, your own workers and the host of the candidate can read the token. Co-tenants and the internet cannot. Read [Security model](../security.md).
 
 ### Refusals
 
@@ -214,7 +214,7 @@ Each cluster has its own CA and its own cluster token. The CA key stays on the h
 
 ## Worker life cycle and the watchdog
 
-This page tells how a worker starts, runs and ends. It also tells why a worker destroys itself.
+This section tells how a worker starts, runs and ends. It also tells why a worker destroys itself.
 
 ### From demand to worker
 
@@ -291,10 +291,10 @@ A live test checked the self-destroy paths on real vast hosts. The times in the 
 
 | Test | Result |
 |---|---|
-| `SIGTERM` to PID 1 | The worker sent its report 0.5 seconds after the signal. vast listed the instance as gone 3.3 seconds after the signal at most. The Ray node was DEAD 31.6 seconds after the signal. |
+| `SIGTERM` to PID 1 | The worker sent its report 0.5 seconds after the signal. vast listed the instance as gone at most 3.3 seconds after the signal. The Ray node was DEAD 31.6 seconds after the signal. |
 | `SIGKILL`, `SIGQUIT`, `SIGUSR1`, `SIGUSR2`, `SIGCONT` to PID 1 | No effect after 120 seconds. The kernel drops `SIGKILL` to PID 1 from inside the container. |
 | Heartbeats blocked on the head | The provider destroyed the worker 308.9 seconds after the last heartbeat (limit 270 to 330 seconds). The worker's own watchdog decided to destroy about 2 seconds later. |
-| Reboot of a worker container | The head refused the second enrollment 8 seconds after the reboot. The instance was gone 0.7 seconds after the refusal at most. |
+| Reboot of a worker container | The head refused the second enrollment 8 seconds after the reboot. The instance was gone at most 0.7 seconds after the refusal. |
 
 In every case, the head log had the reason. No instance was left after `ray-vast down`.
 
@@ -304,4 +304,4 @@ ray-vast does not restart the head. If Ray's monitor dies, Ray stops the head co
 Then the heartbeats stop, and every worker destroys itself within 5 minutes.
 The EC2 instance stays until you run `ray-vast down`. This is the same result as with a standard `ray up` cluster.
 
-To recover, run `ray-vast down` and `ray-vast up`. The head keeps all state in memory, so the new head starts from zero.
+To recover, run `ray-vast down` and `ray-vast up`. The head keeps all state in memory, so the new head starts with no state.
