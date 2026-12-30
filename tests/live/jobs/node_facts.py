@@ -58,7 +58,7 @@ def facts():
     raylet = next((Path(f"/proc/{p}/cmdline").read_bytes().replace(b"\0", b" ").decode() for p in os.listdir("/proc") if p.isdigit()
                    and b"raylet/raylet" in Path(f"/proc/{p}/cmdline").read_bytes()), "")
     ports = {k: int(v) for k, v in re.findall(r"--(dashboard_agent_listen_port|runtime_env_agent_port|metrics_export_port)=(\d+)", raylet)}
-    # Ray 2.59 gives the agent HTTP port to the dashboard agent process (`--listen-port`), not to the raylet.
+    # Ray gives the agent HTTP port to the dashboard agent process (`--listen-port`), not to the raylet.
     agent = next((Path(f"/proc/{p}/cmdline").read_bytes().replace(b"\0", b" ").decode() for p in os.listdir("/proc") if p.isdigit()
                   and b"dashboard/agent.py" in Path(f"/proc/{p}/cmdline").read_bytes()), "")
     for v in re.findall(r"--listen-port=(\d+)", agent)[:1]:

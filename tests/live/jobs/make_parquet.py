@@ -1,6 +1,6 @@
 # Write the input of the data.md snippet, about 3 GB of parquet, to S3.
 # Each row: `key` (0 to 999, for groupby("key")) and `payload` (1000 random bytes: parquet cannot compress them, so the
-# size on S3 is about rows x 1 kB). Ray Data defaults: only a read and a map, no shuffle (data.md: "the defaults worked").
+# size on S3 is about rows x 1 kB). Ray Data defaults: only a read and a map, no shuffle.
 # Prints `JOB_RESULT make_parquet PASS|FAIL <json>`.
 # Usage: python make_parquet.py <s3 path> <rows>   (credentials: AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY env_vars)
 import json

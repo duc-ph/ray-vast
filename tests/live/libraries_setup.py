@@ -4,7 +4,7 @@ the processes at once), few-ports (one worker on a host with 14 to 63 direct por
 tests of its host change: the cluster shape (which workers run) and the S3 access.
 
 How a test gets its hosts. The head's autoscaler reads `/home/ubuntu/ray-vast-<cluster>/cluster.yaml` again in each
-loop (Ray 2.59: autoscaler/v2/autoscaler.py calls `FileConfigReader.refresh_cached_autoscaling_config()` before each
+loop (Ray: autoscaler/v2/autoscaler.py calls `FileConfigReader.refresh_cached_autoscaling_config()` before each
 reconcile, and node_provider.py takes the `node_config` of a launch from that config). `LibrariesCluster.set_shape()` writes
 min_workers = max_workers for every worker type there (`cluster.shaped_config`). So the autoscaler starts exactly the workers of a
 test and ends the others; the library code needs no node pinning, and no demand can start a worker of another type."""

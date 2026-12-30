@@ -224,7 +224,7 @@ def test_a_job_that_ends_by_itself_is_not_stopped_by_the_hang_rule(tmp_path):
 
 
 def _summary(rows, total=None, kept=None):
-    """The answer of the dashboard's `/api/v0/tasks/summarize` (Ray 2.59, read from a local Ray), with these rows."""
+    """The answer of the dashboard's `/api/v0/tasks/summarize` (read from a local Ray), with these rows."""
     n = sum(sum(r[2].values()) for r in rows)
     return {"result": True, "msg": "", "data": {"result": {
         "total": n if total is None else total, "num_after_truncation": n if kept is None else kept, "num_filtered": n,

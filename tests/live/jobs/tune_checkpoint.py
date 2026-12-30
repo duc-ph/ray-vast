@@ -1,5 +1,5 @@
 # Tune checkpoints with the default storage_path (a local path on the head; no shared storage).
-# Records what Ray 2.59 does on a multi-node cluster: an error, a warning, or checkpoints that stay on the workers.
+# Records what Ray does on a multi-node cluster: an error, a warning, or checkpoints that stay on the workers.
 # PASS: fit works and every trial's last checkpoint is readable from the driver (on the head).
 # LIMIT: Ray refuses the setup, or the checkpoints are not on the head. The JSON tells which.
 # Set JOB_STORAGE (for example s3://bucket/prefix, with credentials in env_vars) to repeat it with shared storage.

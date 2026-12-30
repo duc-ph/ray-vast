@@ -28,7 +28,7 @@ scripts/dev ship --title "..." --body-file body.md
 
 GitHub Actions (`.github/workflows/tests.yml`) runs `ruff`, `docs`, `text` and these tests on each pull request:
 
-- The fast tests on Python 3.10 to 3.13 with the newest Ray, and on Python 3.11 with Ray 2.59.
+- The fast tests on Python 3.10 to 3.13 with the newest Ray for that Python version, and on Python 3.11 with Ray 2.59.
 - The slow worker tests (`tests/test_worker_bootstrap.py`).
 
 The checks use no secrets. They do not run the other slow tests or the live tests.

@@ -1014,8 +1014,9 @@ def test_up_with_metrics_starts_prometheus_and_grafana_on_localhost_with_limits(
     # image can have another uid than the user of the head host, so the directory is open like /tmp.
     assert head_volumes == [f"{WORK}:{WORK}", f"{WORK}/tmp-ray:/tmp/ray"]
     assert head_env["RAY_PROMETHEUS_HOST"] == "http://127.0.0.1:9090"
-    # Prometheus sends no token (the metrics ports have no TLS), and Ray refuses it without this setting.
-    assert head_env["RAY_AUTH_SKIP_METRICS"] == "1" and "authorization" not in job
+    # The metrics ports have no TLS, so no setting may give the token to Prometheus. Ray refuses it without this variable.
+    assert head_env["RAY_AUTH_SKIP_METRICS"] == "1"
+    assert set(job) == {"job_name", "body_size_limit", "sample_limit", "label_limit", "follow_redirects", "file_sd_configs", "relabel_configs"}
     assert head_env["RAY_GRAFANA_HOST"] == head_env["RAY_GRAFANA_IFRAME_HOST"] == "http://127.0.0.1:3000"
     order = [ssh.index(part) for part in ("docker pull", "docker build", f"mkdir -m 1777 {WORK}/tmp-ray", "--name ray-vast-head", "ray status",
                                           f"cat > {WORK}/prometheus.yml", "--name ray-vast-prometheus")]

@@ -4,7 +4,7 @@ This tutorial starts a small GPU cluster, runs one job on it, and removes it.
 
 ## Prerequisites
 
-- Python 3.10 or later
+- Python 3.11 or later
 - `ssh` and `scp`
 - An AWS account
 - A vast.ai account with credit

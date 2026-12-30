@@ -1,26 +1,20 @@
-# Ray Data shuffles with the settings of docs/libraries/data.md at the worker's N (processes at once).
+# Ray Data shuffles with the defaults.
 #   shuffle: random_shuffle and groupby().count() of about 3 GB.
 #   gpu:     GPU batch inference with a callable class, then groupby("node").count(). Needs torch.
-# The data.md setting: execution_options.resource_limits cpu = N for each worker.
-# Prints `JOB_RESULT <id> PASS|FAIL <json>` (jobcommon). Usage: python data_tuned.py shuffle|gpu   Env: JOB_N (default 10).
+# Prints `JOB_RESULT <id> PASS|FAIL <json>` (jobcommon). Usage: python data_shuffle.py shuffle|gpu
 import os
 import sys
 import time
 
 import numpy as np
 import ray
-from ray.data import DataContext, ExecutionResources
 
 from jobcommon import GPU, MIN_NODES, SMALL, error_info, job_task_nodes, result, short, start, wait_for_nodes
 
 MODE = sys.argv[1]
-ID = {"shuffle": "data_tuned.shuffle", "gpu": "data_tuned.gpu"}[MODE]
-N = int(os.environ.get("JOB_N", "10"))
+ID = {"shuffle": "data_shuffle.shuffle", "gpu": "data_shuffle.gpu"}[MODE]
 start(ID, 2400)
 nodes = wait_for_nodes(ID, gpus_per_node=GPU if MODE == "gpu" else 0)
-settings = {"N": N, "resource_limits_cpu": N * len(nodes)}
-DataContext.get_current().execution_options.resource_limits = ExecutionResources(cpu=N * len(nodes))
-print(f"JOB_SETTINGS {settings}", flush=True)
 
 if MODE == "shuffle":
     store_gb = min(v["object_store_gb"] for v in nodes.values())
@@ -42,9 +36,9 @@ if MODE == "shuffle":
         groups = ds.groupby("key").count().take_all()
         t_group = time.time() - t
     except Exception as e:
-        result(ID, "FAIL", dict(error_info(e), settings=settings))
+        result(ID, "FAIL", error_info(e))
     counts = {int(g["key"]): int(g["count()"]) for g in groups}
-    data = {"settings": settings, "rows": rows, "dataset_gb": round(rows * ROW_BYTES / 1e9, 2), "shuffled_rows": shuffled_rows,
+    data = {"rows": rows, "dataset_gb": round(rows * ROW_BYTES / 1e9, 2), "shuffled_rows": shuffled_rows,
             "shuffle_s": round(t_shuffle, 1), "groupby_s": round(t_group, 1), "groups": len(counts),
             "group_total": sum(counts.values()), "task_nodes": job_task_nodes()}
     result(ID, "PASS" if shuffled_rows == rows and data["group_total"] == rows and len(counts) == min(16, rows) else "FAIL", data)
@@ -78,8 +72,8 @@ try:
     per_node = out.groupby("node").count().take_all()
     devices = sorted(out.unique("device"))
 except Exception as e:
-    result(ID, "FAIL", dict(error_info(e), settings=settings))
-data = {"settings": settings, "rows": ROWS, "scored": scored, "seconds": round(seconds, 1), "rows_per_s": round(ROWS / seconds),
+    result(ID, "FAIL", error_info(e))
+data = {"rows": ROWS, "scored": scored, "seconds": round(seconds, 1), "rows_per_s": round(ROWS / seconds),
         "rows_per_node": {short(r["node"]): r["count()"] for r in per_node}, "devices": devices}
 ok = scored == ROWS and len(per_node) >= MIN_NODES and devices == (["cuda"] if GPU else ["cpu"])
 result(ID, "PASS" if ok else "FAIL", data)

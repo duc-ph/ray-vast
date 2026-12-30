@@ -7,7 +7,7 @@ Read this page before you run a cluster with private data or valuable credential
 - **The vast host can read everything on its worker.** It has root access to the container.
 - **A cluster is one trust group.** Every node holds the same token and trusts the same CA. An attacker who controls one node controls the cluster.
 - **Your code is trusted.** A task can read the secrets of the node where it runs, also on the head.
-- TLS encrypts the Ray traffic between nodes, and every Ray call needs the token. The [metrics port](#the-metrics-are-not-encrypted) has no TLS.
+- TLS encrypts the Ray traffic between nodes, and every Ray call needs the token. The [metrics port](#the-metrics-are-not-encrypted) has no TLS, and with `provider.metrics: true` it needs no token.
 - The ports of a worker are open to the internet. AWS security groups protect the head.
 
 ## What ray-vast protects
@@ -58,7 +58,7 @@ If you think that the key leaked, replace it in the vast console.
 ### Worker IPs can reach every TCP port of the head
 
 The security groups let each worker IP connect to all TCP ports of the head, also SSH. Other renters on the same host use the same IP.
-The SSH key, TLS and the token protect these ports, but with [`provider.metrics: true`](reference/configuration.md#providermetrics) not the Ray metrics ports (6382, 44217, 44227). Then they have no authentication.
+The SSH key, TLS and the token protect these ports. There is one exception: with [`provider.metrics: true`](reference/configuration.md#providermetrics), the Ray metrics ports (6382, 44217, 44227) have no authentication.
 
 ### Worker ports are open to the internet
 
@@ -67,7 +67,7 @@ A flood of traffic can stop single workers.
 
 ### The metrics are not encrypted
 
-The metrics port of each worker has no TLS. By default, it needs the cluster token. Do not read it over the internet, because your request would show the token.
+The metrics port of each worker has no TLS. With Ray 2.61, it needs the cluster token by default. With an older Ray, it is always open. Do not read it over the internet, because your request would show the token.
 
 With `provider.metrics: true`, the port has no authentication, so that Prometheus does not send the token over the internet. Anyone on the internet can read the port. It shows the use of CPU, GPU, memory and disk, and the names of your tasks and actors. It holds no key and no token.
 

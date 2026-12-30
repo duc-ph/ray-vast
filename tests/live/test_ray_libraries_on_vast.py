@@ -210,14 +210,14 @@ def test_core_functions_and_the_core_snippet(record, libraries, env, where):
 
 
 @pytest.mark.parametrize("where", ["gpu"])
-def test_data_shuffles_with_the_tuned_settings(record, libraries, env, where):
-    _, n, _ = gpu_workers(libraries, env, record)
+def test_data_shuffles_with_the_defaults(record, libraries, env, where):
+    gpu_workers(libraries, env, record)
     for mode, torch in (("shuffle", False), ("gpu", True)):
-        job = libraries.job(env, ["python", "data_tuned.py", mode], record.dir, name=f"data_{mode}",
-                            working_dir=livejob.workdir(JOBS / "data_tuned.py", JOB_COMMON),
-                            runtime_env={**(TORCH_ENV if torch else {}), "env_vars": {"JOB_N": str(n)}}, prefix="JOB_RESULT", timeout=2700)
+        job = libraries.job(env, ["python", "data_shuffle.py", mode], record.dir, name=f"data_{mode}",
+                            working_dir=livejob.workdir(JOBS / "data_shuffle.py", JOB_COMMON),
+                            runtime_env=TORCH_ENV if torch else None, prefix="JOB_RESULT", timeout=2700)
         record.data(mode, job.data)
-        record.check(f"data {mode} with the data.md settings at N {n}: SUCCEEDED", job.status == "SUCCEEDED" and job.word == "PASS",
+        record.check(f"data {mode} with the defaults: SUCCEEDED", job.status == "SUCCEEDED" and job.word == "PASS",
                      (job.status, job.data))
 
 
@@ -406,7 +406,7 @@ def test_data_snippet_on_s3(record, libraries, env, s3, where):
     record.data("input", {**parquet_in, "status": job.status, "result": [job.word, job.data]})
     record.require("the input is written (make_parquet.py)", job.word == "PASS", (job.status, job.word, job.data))
     out = f"s3://{s3.bucket}/data/out-{where}"
-    code = snippet("data.md", 0, [("ExecutionResources(cpu=10)", f"ExecutionResources(cpu={n * len(rows)})"),
+    code = snippet("data.md", 0, [("ExecutionResources(cpu=54)", f"ExecutionResources(cpu={n * len(rows)})"),
                                   ('"s3://my-bucket/in"', f'"{parquet_in["path"]}"'),
                                   ('"s3://my-bucket/out"', f'"{out}"')], record, "data")
     w = libraries.window()
@@ -428,16 +428,15 @@ def test_data_snippet_on_s3(record, libraries, env, s3, where):
 
 
 # --- destructive: the process-limit pairs ---------------------------------------------------------------------------------
-PAIRS = [  # (library, tuned (script, args), many (script, args) or None, torch, job timeout in s)
+PAIRS = [  # (library, must complete (script, args), must fail (script, args) or None, torch, job timeout in s)
     ("core", ("pair_core.py", "tuned"), ("pair_core.py", "many"), False, 900),
-    ("data", ("pair_data.py", "tuned"), None, False, 1200),
-    ("data_defaults", ("pair_data.py", "many"), None, False, 1200),  # the shuffle waits for free processes, and completes
+    ("data", ("pair_data.py", "many"), None, False, 1200),  # it needs no setting: the "many" job must complete
     ("tune", ("pair_tuned.py", "tune"), ("pair_tune.py", "many"), False, 900),
     ("serve", ("pair_serve.py", "tuned"), ("pair_serve.py", "many"), False, 900),
     ("train", ("pair_tuned.py", "train"), ("pair_train.py", "many"), True, 2400),
     ("rllib", ("pair_tuned.py", "rllib"), ("pair_rllib.py", "many"), True, 1500),
 ]
-PAIR_LIBRARIES = {"big-a": ("data", "data_defaults", "tune", "serve"), "big-b": ("core", "train", "rllib")}  # two hosts at the same time
+PAIR_LIBRARIES = {"big-a": ("data", "tune", "serve"), "big-b": ("core", "train", "rllib")}  # two hosts at the same time
 
 
 def node_limits(cluster, env, out_dir, wd, name):

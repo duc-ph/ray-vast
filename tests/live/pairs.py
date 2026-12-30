@@ -1,7 +1,7 @@
 """The process-limit pairs of the library tests (unit-tested in tests/test_live_suite_kit.py). A pair is two runs of one
 library on one worker with more CPUs than processes at once: the "tuned" run uses the settings of the library page and
 must complete; the "many" run uses Ray's defaults and must fail the documented way (it hangs, errors or goes on with
-fewer processes), with the head's process-limit WARNING and no node crash. `verdict` decides one run from the result
+fewer processes), with the head's process-limit WARNING and no node crash. Ray Data needs no settings: it has only the first run. `verdict` decides one run from the result
 line of the job (jobs/paircommon.py) and the node limits (jobs/node_limits.py) before and after it."""
 import re
 

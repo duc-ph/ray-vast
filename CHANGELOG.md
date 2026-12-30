@@ -5,7 +5,8 @@
 - ray-vast is now tested with Ray 2.61, and no longer with Ray 2.59. The example files use the Ray 2.61 image. Install the same Ray on your laptop: `pip install "ray[default]==2.61.*"`.
 - `provider.metrics: true` works with Ray 2.61.
 - With Ray 2.61 and without `provider.metrics`, the metrics port of a worker needs the cluster token.
-- Docs: Ray Data needs only one setting, and only for a worker with more CPUs than processes.
+- Ray 2.61 needs Python 3.11 or later on your laptop.
+- Docs: Ray Data needs only one setting, and only for a node type with `CPU` above 54.
 
 ## 0.4.0
 

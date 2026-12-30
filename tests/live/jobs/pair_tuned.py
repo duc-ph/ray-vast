@@ -1,6 +1,6 @@
 # The "tuned" half of the process-limit pairs for Tune, Train and RLlib, with the values of the user docs at the
-# worker's N (processes at once) and CPU (core, data and serve use pair_core.py tuned, pair_data.py tuned and
-# pair_serve.py tuned, which match the docs). The load is the same as the matching "many" run:
+# worker's N (processes at once) and CPU (core and serve use pair_core.py tuned and pair_serve.py tuned,
+# which match the docs). The load is the same as the matching "many" run:
 #   tune:  max(ports + 4, 60) trials; each trial runs its evaluation as a Ray task with num_cpus = CPU / N, so it holds
 #          tune.PlacementGroupFactory([{"CPU": CPU / N}, {"CPU": CPU / N}]) (tune.md, Settings: one bundle for the trial
 #          and one for its task); TuneConfig(max_concurrent_trials = N // 2).

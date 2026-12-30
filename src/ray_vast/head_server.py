@@ -115,7 +115,7 @@ class HeadServer:
     candidate or worker only through it, and makes no vast or AWS call of its own. Call it without `state.lock`."""
 
     def __init__(self, state, end, ca_cert_pem, ca_key_pem, head_cert_path, head_key_path, token, shim_bytes,
-                 bootstrap_bytes, head_ip, port_a, port_b, cluster, metrics=False, clock=time.time):
+                 bootstrap_bytes, head_ip, port_a, port_b, cluster, metrics, clock=time.time):
         self.state, self.end, self.clock = state, end, clock
         self.ca_cert_pem, self.ca_key_pem, self.token = ca_cert_pem, ca_key_pem, token
         self.shim_bytes, self.bootstrap_bytes = shim_bytes, bootstrap_bytes

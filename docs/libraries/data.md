@@ -7,23 +7,25 @@ The job needs [credentials](jobs.md#pass-credentials-to-the-job) for the bucket.
 
 ## Settings
 
-Most jobs need no settings. If the cluster has more CPUs than processes, tasks wait for a free process, and a shuffle (`groupby`, `random_shuffle`, `sort`) can start slowly.
-This is the case for a node type with `CPU` above *N*, [the number of processes at once](many-tasks.md#the-number-of-processes-at-once) of the worker. Then limit the CPUs that Ray Data uses.
-
-The value is an example for one worker with *N* = 10. Use the *N* of your workers.
+You need a setting only if a node type has `CPU` above 54. Then a worker has more CPUs than [processes at once](many-tasks.md#the-number-of-processes-at-once) (*N*).
+The tasks wait for a free process, and a `groupby` can start slowly. Limit the CPUs that Ray Data uses to *N* for each worker.
 
 ```python
 import ray
 from ray.data import DataContext, ExecutionResources
 
 ctx = DataContext.get_current()
-ctx.execution_options.resource_limits = ExecutionResources(cpu=10)   # N x workers
+ctx.execution_options.resource_limits = ExecutionResources(cpu=54)   # N x workers
 
 ds = ray.data.read_parquet("s3://my-bucket/in")
 ds = ds.map_batches(my_fn)
 ds.groupby("key").count().write_parquet("s3://my-bucket/out")
 ```
 
-Do not set `num_cpus` below 1 on `map_batches`. The limit counts CPUs, so it would then allow too many processes.
+The limit counts CPUs. So with `num_cpus` below 1 on `map_batches`, it allows more than *N* processes.
+
+## Do not use the disk shuffle
+
+Do not set `use_disk_based_hash_shuffle` or `RAY_DATA_ENABLE_DISK_SHUFFLE`. This shuffle sends the data between workers without encryption, on a port that vast does not open.
 
 If a job hangs or an actor does not start, read [A job hangs or an actor does not start](../how-to/troubleshoot.md#a-job-hangs-or-an-actor-does-not-start).

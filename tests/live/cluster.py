@@ -179,7 +179,7 @@ class Cluster:
 
     def set_shape(self, shape, query=None):
         """Write the shape (and the offer query fields, `shaped_config`) into the head's YAML (atomic: a new file, then
-        mv). The autoscaler reads the file again in each loop (Ray 2.59: autoscaler/v2/autoscaler.py calls
+        mv). The autoscaler reads the file again in each loop (Ray: autoscaler/v2/autoscaler.py calls
         `FileConfigReader.refresh_cached_autoscaling_config()` before each reconcile), so it acts on its next loop."""
         config = yaml.safe_load(self.ssh(f"cat {self.head_yaml}"))
         text = yaml.safe_dump(shaped_config(config, shape, query), sort_keys=False)
