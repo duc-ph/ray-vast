@@ -9,7 +9,6 @@ import signal
 import subprocess
 import time
 
-
 from cluster import wait_port
 
 HELLO = '''import ray
@@ -71,5 +70,4 @@ def test_the_getting_started_tutorial_verbatim(record, release):
          "deleted key pair ray-vast-gpu-24gb" in out and "deleted role ray-vast-gpu-24gb" in out, out[:1] + out[-4:])
     minutes = (time.time() - release.started) / 60
     record.data("tutorial_minutes", round(minutes, 1))
-    # Getting started: "It takes about 20 minutes"; 30 min is the bound for "about 20 minutes".
-    record.check("the tutorial takes about 20 minutes (at most 30)", minutes <= 30, round(minutes, 1))
+    record.check("the tutorial takes at most 30 minutes", minutes <= 30, round(minutes, 1))
