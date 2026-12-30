@@ -23,7 +23,7 @@ Terminal 2: run the `export` line that `dashboard` printed. Then submit the job.
 ```bash
 export RAY_AUTH_MODE=token RAY_AUTH_TOKEN_PATH=~/.ray-vast/<cluster_name>/token
 export RAY_ADDRESS=http://127.0.0.1:8265
-ray job submit --working-dir . -- python my_job.py
+ray job submit --working-dir job -- python my_job.py
 ray job list
 ray job logs <job id>
 ray job stop <job id>
@@ -51,12 +51,17 @@ Every Ray call needs the cluster token. Without the `export` line, `ray job subm
 ### Send your code with `--working-dir`
 
 Ray uploads the directory to the head. Each worker downloads it before it runs a task of the job.
+
+!!! warning
+    Ray sends every file of the `--working-dir` directory to the head and the workers, also `.env`. The vast host can read these files.
+    Use a directory that holds only your code. Do not use the directory with your `.env`.
+
 Keep the directory small. Ray limits the upload size. Put large data in cloud storage.
 
 ### Install packages with `runtime_env`
 
 ```bash
-ray job submit --working-dir . \
+ray job submit --working-dir job \
   --runtime-env-json '{"pip": ["torch==2.7.1"]}' \
   -- python my_job.py
 ```
@@ -72,7 +77,7 @@ Do not install another `ray` version with `pip`.
 Put credentials in `runtime_env` `env_vars`:
 
 ```bash
-ray job submit --working-dir . \
+ray job submit --working-dir job \
   --runtime-env-json '{"env_vars": {"AWS_ACCESS_KEY_ID": "...", "AWS_SECRET_ACCESS_KEY": "..."}}' \
   -- python my_job.py
 ```
