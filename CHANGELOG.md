@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 - Docs: the job examples use the directory `job`. The old examples used `--working-dir .`, which sends your `.env` with your AWS and vast keys to the vast hosts. If you ran them, replace the keys.
 - `provider.image` can be a private image. Set `provider.image_login_env` to the name of the variable that holds the registry login.
