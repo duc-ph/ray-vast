@@ -36,6 +36,7 @@ from .vast_api import VastClient, label, sweep
 TAG_KEY = "ray-vast-cluster"
 SECURITY_GROUPS = 5
 BUILD_TIMEOUT = 600  # seconds for `python -m build` on the laptop
+HEAD_IMAGE_TIMEOUT = 1800  # seconds for `docker build` on the head, with the pull of `provider.image`
 SOURCE_TREE = Path(__file__).resolve().parents[2]  # holds pyproject.toml when ray-vast runs from a git checkout
 TESTED_RAY_VERSIONS = ("2.59",)
 UBUNTU_OWNER = "099720109477"
@@ -252,6 +253,7 @@ def up(config_path, raw_config, session, ssh, *, wheel=None, vast_key, operator_
 
     # 2. On the head: wait for SSH and Docker. `cloud-init status --wait` returns when cloud-init has ended. Its exit
     # code 2 means "done, with recoverable errors", so only `docker info` decides that the head is ready.
+    out("waiting for the head to boot")
     for attempt in range(60):
         try:
             ssh.run(head_ip, "cloud-init status --wait >/dev/null; sudo docker info >/dev/null", timeout=600)
@@ -272,8 +274,10 @@ def up(config_path, raw_config, session, ssh, *, wheel=None, vast_key, operator_
     else:
         dockerfile = DOCKERFILE_PYPI.format(image=provider["image"], requirement=f"ray-vast=={__version__}")
     ssh.run(head_ip, f"cat > {build}/Dockerfile", stdin=dockerfile)
+    out(f"pulling {provider['image']} and building the head image (a large image can take many minutes; "
+        f"the limit is {HEAD_IMAGE_TIMEOUT // 60} minutes)")
     try:
-        ssh.run(head_ip, f"sudo docker build -t {image_tag} {build}", timeout=1800)
+        ssh.run(head_ip, f"sudo docker build -t {image_tag} {build}", timeout=HEAD_IMAGE_TIMEOUT)
     except SshError as e:
         if wheel:
             raise
@@ -312,6 +316,7 @@ def up(config_path, raw_config, session, ssh, *, wheel=None, vast_key, operator_
     }
     ray_start = ["ray", "start", "--head", "--block", f"--node-ip-address={head_ip}", "--port=6379", "--num-cpus=0",
                  "--dashboard-host=127.0.0.1", *(f"--{k}={v}" for k, v in HEAD_PORTS.items()), f"--autoscaling-config={work}/cluster.yaml"]
+    out("starting Ray on the head")
     ssh.run(head_ip, " ".join([
         f"sudo docker rm -f {CONTAINER} >/dev/null 2>&1;", "sudo docker run -d", f"--name {CONTAINER}", "--init",
         # shm for Ray's object store (30% of RAM; Docker's default is 64 MB): 0.3 x 1.1 of RAM, as Ray's launcher does.
@@ -416,8 +421,9 @@ def dashboard(ssh, ip, state_dir, cluster, out=print):
     with os.fdopen(os.open(token_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
         f.write(token)
     out("for `ray job submit` set:")
-    out(f"  export RAY_AUTH_MODE=token RAY_AUTH_TOKEN_PATH={token_file}")
+    out(f"  export RAY_AUTH_MODE=token RAY_AUTH_TOKEN_PATH={shlex.quote(str(token_file))}")
     out("dashboard at http://127.0.0.1:8265 (Ctrl-C to close the tunnel); use --address http://127.0.0.1:8265")
+    out(f"the browser asks for a token; get it with: cat {shlex.quote(str(token_file))}")
     try:
         return ssh.interactive(ip, "-N", "-L", "8265:127.0.0.1:8265")
     except KeyboardInterrupt:  # Ctrl-C is the normal way to close the tunnel; subprocess.call has already killed ssh
@@ -465,14 +471,14 @@ def run(args):
             wheel = Path(args.wheel).expanduser() if args.wheel else None
             with tempfile.TemporaryDirectory() as tmp:
                 if wheel is None and (SOURCE_TREE / "pyproject.toml").exists():
+                    print(f"the head image will install ray-vast from a wheel built from the source tree {SOURCE_TREE}")
                     subprocess.run([sys.executable, "-m", "build", "--wheel", "--outdir", tmp, str(SOURCE_TREE)],
                                    check=True, capture_output=True, timeout=BUILD_TIMEOUT)
                     wheel = next(Path(tmp).glob("ray_vast-*.whl"))
-                    print(f"installing ray-vast from a wheel built from the source tree {SOURCE_TREE}")
                 elif wheel:
-                    print(f"installing ray-vast from the wheel {wheel}")
+                    print(f"the head image will install ray-vast from the wheel {wheel}")
                 else:
-                    print(f"installing ray-vast=={__version__} from PyPI")
+                    print(f"the head image will install ray-vast=={__version__} from PyPI")
                 up(args.cluster_yaml, raw, session, ssh, wheel=wheel, vast_key=_read_vast_key(),
                    operator_ip=_public_ip(), state_dir=state_dir)
         elif args.command == "down":

@@ -65,9 +65,12 @@ ray-vast up cluster.yaml
 The output looks like this:
 
 ```text
-installing ray-vast==<version> from PyPI
+the head image will install ray-vast==<version> from PyPI
 head instance <instance id> starting
 head IP <head ip>
+waiting for the head to boot
+pulling rayproject/ray:2.59.0-py311-gpu and building the head image (a large image can take many minutes; the limit is 30 minutes)
+starting Ray on the head
 cluster gpu-24gb is up. Head IP <head ip>.
   dashboard: ray-vast dashboard cluster.yaml   (then open http://127.0.0.1:8265)
   shell:     ray-vast attach cluster.yaml
@@ -88,9 +91,17 @@ The output looks like this:
 for `ray job submit` set:
   export RAY_AUTH_MODE=token RAY_AUTH_TOKEN_PATH=/home/you/.ray-vast/gpu-24gb/token
 dashboard at http://127.0.0.1:8265 (Ctrl-C to close the tunnel); use --address http://127.0.0.1:8265
+the browser asks for a token; get it with: cat /home/you/.ray-vast/gpu-24gb/token
 ```
 
 Keep this terminal open. The dashboard is at http://127.0.0.1:8265.
+The browser asks for a token. To get the token, run the `cat` command from the output in a second terminal:
+
+```bash
+cat /home/you/.ray-vast/gpu-24gb/token
+```
+
+Paste the token into the page.
 
 ## 7. Submit a job
 

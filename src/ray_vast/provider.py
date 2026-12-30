@@ -89,7 +89,7 @@ class VastNodeProvider(NodeProvider):
         read = lambda name: (secrets_dir / name).read_bytes()
         ca_cert, ca_key = read("ca.pem"), read("ca.key")
         self._ca_fingerprint = pki.ca_fingerprint(ca_cert)
-        expiry = pki.expiry_warning(ca_cert)  # in the head log too, not only in `up`
+        expiry = pki.expiry_warning(ca_cert)
         if expiry:
             log.warning(expiry)
         self._vast = vast or VastClient(read("vast_api_key").decode().strip(), **(

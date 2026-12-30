@@ -95,7 +95,7 @@ Set `storage_path` to a cloud bucket, and give the workers credentials for it. R
 ## Certificates do not renew
 
 The CA and every node certificate live 365 days.
-To renew, run `ray-vast down` and `ray-vast up`. The head log warns 14 days before the CA expires.
+To renew, run `ray-vast down` and `ray-vast up`.
 
 ## The head has no Elastic IP
 

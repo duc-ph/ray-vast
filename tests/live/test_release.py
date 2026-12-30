@@ -32,8 +32,8 @@ def test_install_from_pypi_and_up(record, release):
     record.data("up_s", up["wall_s"])
     lines = up["stdout"].splitlines()
     record.check("up exits 0", up["returncode"] == 0, (up["stderr"] or up["stdout"])[-300:])
-    record.check(f"first line: installing ray-vast=={release.version} from PyPI",
-         lines[:1] == [f"installing ray-vast=={release.version} from PyPI"], lines[:1])
+    record.check(f"first line: the head image will install ray-vast=={release.version} from PyPI",
+         lines[:1] == [f"the head image will install ray-vast=={release.version} from PyPI"], lines[:1])
     version = release.shell("source .venv/bin/activate && echo 'sudo docker exec ray-vast-head python -c \"import ray_vast; "
                                "print(\\\"HEADVERSION\\\", ray_vast.__version__)\"' | ray-vast attach cluster.yaml", timeout=300)
     record.check(f"the head has {release.version}", f"HEADVERSION {release.version}" in version.stdout, version.stdout[-200:])
@@ -44,7 +44,7 @@ def test_the_getting_started_tutorial_verbatim(record, release):
     proc = subprocess.Popen(["bash", "-c", f"cd {work} && source .venv/bin/activate && exec ray-vast dashboard cluster.yaml"], env=env,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, start_new_session=True)
     try:
-        printed = [proc.stdout.readline() for _ in range(3)]
+        printed = [proc.stdout.readline() for _ in range(4)]
         record.require("the dashboard tunnel opens", wait_port(8265, 60), printed)
         export = next(line.strip() for line in printed if line.strip().startswith("export "))
         (work / "hello.py").write_text(HELLO)

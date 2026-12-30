@@ -293,6 +293,31 @@ def test_up_without_the_image_info_line_stops_with_a_clear_error(aws, cluster_ya
         run_up(aws, cluster_yaml, wheel, tmp_path, ssh=ssh)
 
 
+class TimelineSsh(FakeSsh):
+    """Puts each SSH command into `timeline`, where the test also puts the output lines."""
+
+    def __init__(self):
+        super().__init__()
+        self.timeline = []
+
+    def run(self, ip, command, stdin=None, timeout=900):
+        self.timeline.append(command)
+        return super().run(ip, command, stdin, timeout)
+
+
+@pytest.mark.parametrize("message, step", [
+    ("waiting for the head to boot", "cloud-init status"),
+    ("pulling rayproject/ray:2.59.0-py311-cpu and building the head image (a large image can take many minutes; the limit is 30 minutes)",
+     "sudo docker build"),
+    ("starting Ray on the head", f"sudo docker rm -f {commands.CONTAINER}"),
+])
+def test_up_announces_each_long_step_before_it_starts(aws, cluster_yaml, wheel, tmp_path, message, step):
+    ssh = TimelineSsh()
+    run_up(aws, cluster_yaml, wheel, tmp_path, ssh=ssh, out=ssh.timeline.append)
+    [start] = [i for i, entry in enumerate(ssh.timeline) if entry.startswith(step)]
+    assert ssh.timeline[start - 1] == message
+
+
 def test_up_shows_config_warnings(aws, cluster_yaml, wheel, tmp_path):
     raw = copy.deepcopy(CLUSTER_YAML)
     raw["available_node_types"]["gpu"]["resources"]["CPU"] = 55
@@ -483,6 +508,27 @@ def test_dashboard_fetches_the_token_and_opens_the_tunnel(tmp_path):
     assert ssh.interactive_calls == [("192.0.2.4", ("-N", "-L", "8265:127.0.0.1:8265"))] and code == 0
 
 
+@pytest.mark.parametrize("directory", ["state", "my state"])
+def test_dashboard_says_how_to_get_the_token_before_the_tunnel_opens(tmp_path, directory):
+    messages = []
+
+    class Tunnel(FakeSsh):
+        def interactive(self, ip, *args):
+            messages.append("<tunnel>")
+            return super().interactive(ip, *args)
+    commands.dashboard(Tunnel(), "192.0.2.4", tmp_path / directory, CLUSTER, out=messages.append)
+    address, hint, tunnel = messages[-3:]
+    assert address.startswith("dashboard at http://127.0.0.1:8265") and tunnel == "<tunnel>"
+    text, command = hint.split(": ", 1)
+    assert text == "the browser asks for a token; get it with"
+    # The command works in a shell, also when the path has a space.
+    assert subprocess.run(["bash", "-c", command], capture_output=True, text=True, check=True).stdout == "tok-0123456789abcdef"
+    assert "tok-0123456789abcdef" not in "\n".join(messages)
+    export = next(m for m in messages if m.startswith("  export "))
+    path = subprocess.run(["bash", "-c", export + '; echo "$RAY_AUTH_TOKEN_PATH"'], capture_output=True, text=True, check=True).stdout
+    assert path == f"{tmp_path / directory / CLUSTER / 'token'}\n"
+
+
 def test_down_removes_the_cluster_directory(aws, tmp_path):
     (tmp_path / CLUSTER).mkdir()
     (tmp_path / CLUSTER / "token").write_text("t")
@@ -610,7 +656,7 @@ def test_main_up_progress_lines_reach_a_pipe_at_once(cluster_yaml, wheel, tmp_pa
     try:
         ready, _, _ = select.select([proc.stdout], [], [], 15)
         assert ready, f"no stdout line while `up` runs; stderr: {proc.stderr.read1().decode() if proc.poll() is not None else ''}"
-        assert proc.stdout.readline().decode().startswith(f"installing ray-vast from the wheel {wheel}")
+        assert proc.stdout.readline().decode().startswith(f"the head image will install ray-vast from the wheel {wheel}")
     finally:
         proc.kill()
         proc.wait()
@@ -847,7 +893,7 @@ def test_main_up_from_an_installed_package_installs_its_own_version_from_pypi(aw
     assert dockerfile_of(fake_ssh.fake).splitlines() == [
         f"FROM {CLUSTER_YAML['provider']['image']}", f"RUN pip install --no-cache-dir {pin}"]
     assert [c for c in fake_ssh.fake.calls if c[0] == "copy"] == []
-    assert f"installing {pin} from PyPI" in capsys.readouterr().out
+    assert capsys.readouterr().out.splitlines()[0] == f"the head image will install {pin} from PyPI"
 
 
 def test_main_up_has_no_index_url_flag(aws, home, fake_ssh, cluster_yaml, installed, capsys):
@@ -861,18 +907,20 @@ def test_main_up_has_no_index_url_flag(aws, home, fake_ssh, cluster_yaml, instal
 def test_main_up_with_a_wheel_copies_it_and_says_so(aws, home, fake_ssh, cluster_yaml, wheel, capsys):
     assert main_up(cluster_yaml, wheel) == 0
     assert f"COPY {wheel.name} " in dockerfile_of(fake_ssh.fake)
-    assert f"installing ray-vast from the wheel {wheel}" in capsys.readouterr().out
+    assert f"the head image will install ray-vast from the wheel {wheel}\n" in capsys.readouterr().out
 
 
 def test_main_up_in_a_source_tree_builds_the_wheel_there_and_says_so(aws, home, fake_ssh, cluster_yaml, monkeypatch, capsys):
+    line = f"the head image will install ray-vast from a wheel built from the source tree {commands.SOURCE_TREE}"
+
     def fake_build(argv, **kwargs):
+        assert capsys.readouterr().out == f"{line}\n"  # printed before the build, which can be slow
         outdir = Path(argv[argv.index("--outdir") + 1])
         (outdir / "ray_vast-9.9.9-py3-none-any.whl").write_bytes(b"wheel")
         return subprocess.CompletedProcess(argv, 0)
     monkeypatch.setattr(subprocess, "run", fake_build)
     assert cli.main(["up", str(cluster_yaml)]) == 0
     assert "COPY ray_vast-9.9.9-py3-none-any.whl " in dockerfile_of(fake_ssh.fake)
-    assert f"installing ray-vast from a wheel built from the source tree {commands.SOURCE_TREE}" in capsys.readouterr().out
 
 
 def test_main_up_with_a_failed_head_image_build_names_the_version(aws, home, fake_ssh, cluster_yaml, installed, capsys):
