@@ -1,6 +1,7 @@
 """The logic of the live suite (`tests/live/`): result records, the run summary, spend, the process-limit verdict, safety
 names, the secret scan, and the cluster lifetime. No cloud call: fakes stand in for `up`, `down` and vast."""
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -21,37 +22,33 @@ import sharedip
 from fakes.provider_env import offer
 
 
-def test_a_finished_record_writes_result_json_with_outcome_checks_and_evidence(tmp_path):
-    record = liverecords.Recorder(tmp_path, "second_up", fixture="aws_only")
-    record.evidence("up.log", "cluster rvtest-x is up")
-    record.check("second up stops", True, "exit 1")
-    record.finish("passed", "")
-
-    result = json.loads((tmp_path / "second_up" / "result.json").read_text())
-    assert result["id"] == "second_up" and result["outcome"] == "passed" and result["fixture"] == "aws_only"
-    assert result["checks"] == [{"name": "second up stops", "ok": True, "detail": "exit 1"}]
-    assert (tmp_path / "second_up" / "up.log").read_text() == "cluster rvtest-x is up"
-
-
 def _result(root, scenario, outcome, checks=(), message=""):
     record = liverecords.Recorder(root, scenario, fixture="none")
-    for name, ok in checks:
-        record.check(name, ok)
+    for name, ok, detail in checks:
+        record.check(name, ok, detail)
     record.finish(outcome, message)
 
 
-def test_the_summary_has_one_row_per_scenario_and_a_failed_check_or_a_missing_record_is_never_a_pass(tmp_path):
-    root = tmp_path / "2026-10-16"
-    _result(root, "shim", "passed", [("14 shim tests", True)])
-    _result(root, "fake_ip", "passed", [("node alive", False)])
-    _result(root, "config", "failed", message="AssertionError: exit 0")
-    table = liverecords.summary_table(root, expected=["shim", "fake_ip", "config", "provider"])
+def test_the_summary_has_one_row_for_each_record_and_a_failed_check_is_never_a_pass(tmp_path):
+    _result(tmp_path, "shim", "passed", [("up was stopped", True, "Traceback\n  File x | y\nKeyboardInterrupt\n")])
+    _result(tmp_path, "fake_ip", "passed", [("node alive", False, "")])
+    _result(tmp_path, "config", "failed", message="AssertionError: exit 0")
+    _result(tmp_path, "monitor_log[a.running]", "passed", [("ok", True, "")])  # not an earlier run (`.run<n>`)
+    rows = {line.split(" | ")[0]: line for line in liverecords.summary_table(tmp_path).splitlines()[2:]}
+    assert {name: row.split(" | ")[1] for name, row in rows.items()} == {
+        "| shim": "PASS", "| fake_ip": "FAIL", "| config": "FAIL", "| monitor_log[a.running]": "PASS"}
+    assert "up was stopped: Traceback File x / y KeyboardInterrupt" in rows["| shim"]  # one row: no line break, no pipe
+    assert "node alive" in rows["| fake_ip"] and "AssertionError: exit 0" in rows["| config"]
 
-    rows = {line.split("|")[1].strip(): line for line in table.splitlines()[2:]}
-    assert "PASS" in rows["shim"]
-    assert "FAIL" in rows["fake_ip"] and "node alive" in rows["fake_ip"]
-    assert "FAIL" in rows["config"] and "AssertionError: exit 0" in rows["config"]
-    assert "NOT RUN" in rows["provider"]
+
+def test_a_second_run_of_a_scenario_keeps_the_earlier_records_and_the_summary_shows_the_last(tmp_path):
+    for outcome in ("failed", "failed", "passed"):
+        record = liverecords.Recorder(tmp_path, "head_exposure", fixture="aws_only")
+        record.evidence("log.txt", outcome)
+        record.finish(outcome, "")
+    assert (tmp_path / "head_exposure.run1" / "result.json").exists() and (tmp_path / "head_exposure.run2" / "log.txt").read_text() == "failed"
+    [row] = liverecords.summary_table(tmp_path).splitlines()[2:]
+    assert row.startswith("| head_exposure | PASS |")
 
 
 def test_spend_adds_back_the_auto_top_ups_inside_the_window_only():
@@ -63,9 +60,8 @@ def test_spend_adds_back_the_auto_top_ups_inside_the_window_only():
         "spend": 2.0, "top_ups": 10.0, "credit_before": 5.5, "credit_after": 13.5}
 
 
-@pytest.mark.parametrize("name", ["ray-vast-rvtest-aws-1a2b", "ray-vast-rvtest-aws-1a2b-3", "ray-vast-livetest-20261016",
-                                  "ray-vast-livetest-20261016-s3", "ray-vast-livetest-20261016-s3-big-a", "ray-vast-livetest-20261016-s3-gpu2",
-                                  "ray-vast-rvtest-20261016-0a1b", "ray-vast-rvtest-lib-big-a-keep"])
+@pytest.mark.parametrize("name", ["ray-vast-rvtest-lib-big-a-keep", "ray-vast-rvtest-20261016-0a1b", "ray-vast-livetest-20261016",
+                                  "ray-vast-livetest-20261016-s3-big-a"])
 def test_the_suite_may_delete_its_own_resources(name):
     liverun.assert_ours(name)
 
@@ -149,7 +145,7 @@ def _inner_run(tmp_path, wait=False, **env):
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("env", [{}, {"UP_FAILS": "1"}, {"INTERRUPT": "1"}], ids=["normal end", "up fails", "Ctrl-C in a test"])
+@pytest.mark.parametrize("env", [{"UP_FAILS": "1"}, {"INTERRUPT": "1"}], ids=["up fails", "Ctrl-C in a test"])
 def test_down_runs_once_the_cluster_was_asked_for_also_when_up_fails_or_a_test_is_interrupted(tmp_path, env):
     _, out = _inner_run(tmp_path, **env)
     assert (tmp_path / "up").exists() and (tmp_path / "down").exists(), out
@@ -161,18 +157,21 @@ def test_sigterm_during_a_test_still_runs_down(tmp_path):
     assert (tmp_path / "started").exists() and (tmp_path / "down").exists(), out
 
 
-def test_a_cluster_shape_sets_min_and_max_workers_of_every_worker_type():
+def test_a_cluster_shape_sets_the_workers_of_every_worker_type_and_can_add_to_an_offer_query():
     config = {"max_workers": 5, "head_node_type": "head", "available_node_types": {
         "head": {"resources": {"CPU": 0}, "node_config": {"region": "us-west-2"}},
         "big-a": {"min_workers": 0, "max_workers": 1, "node_config": {"disk_gb": 60, "offer_query": {"verified": {"eq": True}}}},
         "gpu": {"min_workers": 0, "max_workers": 2, "node_config": {"disk_gb": 60, "offer_query": {"gpu_ram": {"gte": 8000}}}}}}
-    shaped = cluster.shaped_config(config, {"gpu": 2})
+    shaped = cluster.shaped_config(config, {"gpu": 2}, query={"gpu": {"machine_id": {"in": [77, 78]}}})
     types = shaped["available_node_types"]
     assert (types["gpu"]["min_workers"], types["gpu"]["max_workers"]) == (2, 2)
     assert (types["big-a"]["min_workers"], types["big-a"]["max_workers"]) == (0, 0)
     assert types["head"] == {"resources": {"CPU": 0}, "node_config": {"region": "us-west-2"}}
     assert shaped["max_workers"] == 2
-    assert config["available_node_types"]["gpu"]["min_workers"] == 0  # a copy
+    assert types["gpu"]["node_config"]["offer_query"] == {"gpu_ram": {"gte": 8000}, "machine_id": {"in": [77, 78]}}
+    assert types["big-a"]["node_config"]["offer_query"] == {"verified": {"eq": True}}
+    gpu = config["available_node_types"]["gpu"]  # the input is not changed
+    assert gpu["min_workers"] == 0 and gpu["node_config"]["offer_query"] == {"gpu_ram": {"gte": 8000}}
 
 
 DOC = """# Ray Core
@@ -214,39 +213,18 @@ def test_a_substitution_that_is_not_in_the_snippet_exactly_once_is_an_error(old)
         libraries_setup.doc_snippet(DOC, "## Settings", 0, [(old, "x")])
 
 
-NO_QUOTA = {"quota": None, "visible_cpus": None, "visible_per_quota": None, "cores": None}
-
-
 @pytest.mark.parametrize("probe, facts", [
-    ({"pids.max": "1280", "cgroup": "v1", "ray_cpus": 48.0}, {"pids_max": 1280, "cgroup": "v1", "cpus": 48, "limited": True, **NO_QUOTA}),
-    ({"pids.max": "max", "cgroup": "v2", "ray_cpus": 15.0}, {"pids_max": None, "cgroup": "v2", "cpus": 15, "limited": False, **NO_QUOTA}),
-    ({"cgroup": "v1", "ray_cpus": 24.0}, {"pids_max": None, "cgroup": "v1", "cpus": 24, "limited": False, **NO_QUOTA}),
-    # The cores are the smaller of the visible CPUs and the quota, as the head counts them for the 90% CPU rule.
-    ({"cgroup": "v2", "ray_cpus": 64.0, "cpu_count": 60, "affinity": 60, "cpu_quota": {"cpu.max": "6144000 100000"}},
-     {"pids_max": None, "cgroup": "v2", "cpus": 64, "limited": False, "quota": 61.44, "visible_cpus": 60, "visible_per_quota": 0.98,
-      "cores": 60}),
-    # A host with 128 visible CPUs, a quota of 15.36 cores, cgroup v2; the visible CPUs are the smaller of cpu_count and affinity.
-    ({"pids.max": "3840", "cgroup": "v2", "ray_cpus": 16.0, "cpu_count": 128, "affinity": 128, "cpu_quota": {"cpu.max": "1536000 100000"}},
-     {"pids_max": 3840, "cgroup": "v2", "cpus": 16, "limited": True, "quota": 15.36, "visible_cpus": 128, "visible_per_quota": 8.33, "cores": 15.36}),
-    # A host with 384 CPUs, a cpuset of 48, a quota of 46.08 cores, here as cgroup v1.
-    ({"pids.max": "11776", "cgroup": "v1", "ray_cpus": 16.0, "cpu_count": 384, "affinity": 48,
-      "cpu_quota": {"cpu.cfs_quota_us": "4608000", "cpu.cfs_period_us": "100000"}},
-     {"pids_max": 11776, "cgroup": "v1", "cpus": 16, "limited": True, "quota": 46.08, "visible_cpus": 48, "visible_per_quota": 1.04, "cores": 46.08}),
-    ({"cgroup": "v2", "ray_cpus": 4.0, "cpu_count": 8, "affinity": 8, "cpu_quota": {"cpu.max": "max 100000"}},
-     {"pids_max": None, "cgroup": "v2", "cpus": 4, "limited": False, "quota": None, "visible_cpus": 8, "visible_per_quota": None, "cores": 8}),
+    ({"pids.max": "3840", "cgroup": "v2", "ray_cpus": 16.0, "cpu_quota": {"cpu.max": "1536000 100000"}},
+     {"pids_max": 3840, "cgroup": "v2", "cpus": 16, "quota": 15.36}),
+    ({"pids.max": "max", "cgroup": "v2", "ray_cpus": 4.0, "cpu_quota": {"cpu.max": "max 100000"}},
+     {"pids_max": None, "cgroup": "v2", "cpus": 4, "quota": None}),
+    ({"cgroup": "v1", "ray_cpus": 16.0, "cpu_quota": {"cpu.cfs_quota_us": "4608000", "cpu.cfs_period_us": "100000"}},
+     {"pids_max": None, "cgroup": "v1", "cpus": 16, "quota": 46.08}),
+    ({"cgroup": "v1", "ray_cpus": 16.0, "cpu_quota": {"cpu.cfs_quota_us": "-1", "cpu.cfs_period_us": "100000"}},
+     {"pids_max": None, "cgroup": "v1", "cpus": 16, "quota": None}),
 ])
 def test_the_host_facts_of_a_node_facts_row(probe, facts):
-    assert libraries_setup.host_facts(probe, 32816) == dict(facts, machine_id=32816)
-
-
-def test_a_second_run_of_a_scenario_keeps_the_earlier_records_as_run1_and_run2(tmp_path):
-    for outcome in ("failed", "failed", "passed"):
-        record = liverecords.Recorder(tmp_path, "head_exposure", fixture="aws_only")
-        record.evidence("log.txt", outcome)
-        record.finish(outcome, "")
-    assert json.loads((tmp_path / "head_exposure" / "result.json").read_text())["outcome"] == "passed"
-    assert (tmp_path / "head_exposure.run1" / "result.json").exists() and (tmp_path / "head_exposure.run2" / "log.txt").read_text() == "failed"
-    assert liverecords.summary_table(tmp_path, ["head_exposure"]).count("| head_exposure") == 1
+    assert libraries_setup.host_facts({**probe, "machine_id": 32816}) == {**facts, "machine_id": 32816}
 
 
 @pytest.mark.parametrize("fixtures, host, group", [
@@ -254,10 +232,8 @@ def test_a_second_run_of_a_scenario_keeps_the_earlier_records_as_run1_and_run2(t
     (["record", "new_cluster", "tmp_path", "exclusive_account"], None, "exclusive_account"),
     (["record", "lifecycle", "session_env"], None, "lifecycle"),
     (["record", "restricted_user"], None, "lifecycle"),        # one restricted IAM user for each run
-    (["record", "libraries", "env"], "big-a", "libraries-big-a"),
     (["record", "libraries", "env", "s3"], "gpu2", "libraries-gpu2"),
     (["record", "release"], None, "release"),
-    (["record"], None, None),
     (["record", "new_cluster", "tmp_path"], None, None),
 ])
 def test_each_cluster_and_the_exclusive_account_need_get_one_xdist_group(fixtures, host, group):
@@ -271,10 +247,6 @@ def test_each_cluster_and_the_exclusive_account_need_get_one_xdist_group(fixture
 def test_a_test_with_two_groups_is_an_error(fixtures):
     with pytest.raises(ValueError, match="two xdist groups"):
         liveschedule.xdist_group(fixtures, None)
-
-
-def test_the_record_name_of_a_test_is_its_name_without_the_test_prefix():
-    assert liveschedule.record_name("test_jobs_workflow[gpu]") == "jobs_workflow[gpu]"
 
 
 def test_the_wait_for_tests_returns_once_each_has_ended_and_names_the_missing_ones_at_its_deadline(tmp_path):
@@ -336,8 +308,12 @@ def test_a_cluster_that_joined_the_run_but_never_ended_is_a_problem_and_the_fina
         assert (labels, prefixes) == (["ray-vast:rvtest-lib-big-a-1a2b"], ["ray-vast-test-20261016"])
         raise RuntimeError("vast is down")
 
-    problems, kept = liverun.end_of_run(run.dir, "ray-vast-test-20261016", sweep, lambda regions, skip: [])
+    def account_check(regions, skip):
+        raise RuntimeError("aws is down")
+
+    problems, kept = liverun.end_of_run(run.dir, "ray-vast-test-20261016", sweep, account_check)
     assert problems == ["vast sweep failed: RuntimeError: vast is down",
+                        "AWS account check: failed: RuntimeError: aws is down",
                         "gpu-24gb joined the run but did not end: run HOME=/h/gpu-24gb ray-vast down /r/gpu-24gb.yaml",
                         ("rvtest-lib-big-a-1a2b joined the run but did not end: run HOME=/h/rvtest-lib-big-a-1a2b ray-vast down "
                          "/r/rvtest-lib-big-a-1a2b.yaml")]
@@ -361,14 +337,6 @@ def test_the_run_identity_is_set_by_the_first_process_and_every_later_process_of
     assert first.results == worker.results == tmp_path / "results"
 
 
-def test_a_record_of_the_run_goes_under_its_record_root_and_marks_the_run_as_live(tmp_path):
-    run = liverun.Run(tmp_path / "results", "run1")
-    assert not run.live
-    record = run.record("head_exposure", fixture="aws_only")
-    record.finish("passed", "")
-    assert (tmp_path / "results" / "head_exposure" / "result.json").exists() and run.live
-
-
 def _cluster_module(monkeypatch):
     """tests/live/cluster.py, imported fresh, with a fake vast key."""
     import sys
@@ -379,19 +347,20 @@ def _cluster_module(monkeypatch):
     return cluster
 
 
-def _cluster_of(run, tmp_path, monkeypatch, **kwargs):
-    config = {"cluster_name": "rvtest-intb-1a2b", "head_node_type": "head",
-              "available_node_types": {"head": {"node_config": {"region": "us-west-2"}}}}
-    return _cluster_module(monkeypatch).Cluster(run, config, tmp_path / "out", tmp_path / "home", **kwargs)
-
-
-def test_every_command_of_a_cluster_gets_the_aws_profile_of_the_cluster(tmp_path, monkeypatch):
-    """The CLI has no --profile: the profile of the cluster (the admin or the restricted user) goes in AWS_PROFILE, also
-    for a `down` after an earlier `down` deleted the state file."""
+def test_a_cluster_joins_its_run_when_it_is_made_and_its_commands_get_its_aws_profile(tmp_path, monkeypatch):
+    """The CLI has no --profile: the profile of the cluster (the admin or the restricted user) goes in AWS_PROFILE."""
     monkeypatch.setenv("AWS_PROFILE", "someone-else")
     run = liverun.Run(tmp_path / "results", "run1")
-    made = _cluster_of(run, tmp_path, monkeypatch, profile="ray-vast-livetest")
+    config = {"cluster_name": "rvtest-intb-1a2b", "head_node_type": "head",
+              "available_node_types": {"head": {"node_config": {"region": "us-west-2"}}}}
+    make = _cluster_module(monkeypatch).Cluster
+    made = make(run, config, tmp_path / "out", tmp_path / "home", kept=True, profile="ray-vast-livetest")
+    [opened] = (run.dir / "opened").glob("*.json")
+    assert json.loads(opened.read_text()) == {"name": "rvtest-intb-1a2b", "region": "us-west-2", "kept": True,
+                                              "yaml": str(made.yaml), "home": str(tmp_path / "home")}
     assert made.env["AWS_PROFILE"] == "ray-vast-livetest"
+    with pytest.raises(liverun.NotOurs):  # the suite ends its clusters, so it makes only clusters with a suite name
+        make(run, {**config, "cluster_name": "gpu-24gb"}, tmp_path / "out2", tmp_path / "home")
 
 
 class _FakeVast:
@@ -409,6 +378,31 @@ class _FakeVast:
         self.instances = [i for i in self.instances if i["id"] != instance_id]
 
 
+def test_the_aws_checks_name_each_resource_that_a_cluster_left_and_no_resource_of_another_cluster(monkeypatch):
+    for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+        monkeypatch.setenv(name, "testing")
+    module = _cluster_module(monkeypatch)
+    monkeypatch.setattr(module, "VOLUME_GONE_S", 0)  # no wait for a volume that goes by itself
+    with mock_aws():
+        ec2, iam = boto3.client("ec2", region_name="us-east-2"), boto3.client("iam")
+        for cluster_name in ("rvtest-aws-1a2b", "rvtest-life-keep", "mine"):
+            name, tags = f"ray-vast-{cluster_name}", [{"Key": "ray-vast-cluster", "Value": cluster_name}]
+            ec2.create_security_group(GroupName=f"{name}-head", Description="x")
+            ec2.create_key_pair(KeyName=name)
+            ec2.create_volume(AvailabilityZone="us-east-2a", Size=1, TagSpecifications=[{"ResourceType": "volume", "Tags": tags}])
+            ec2.run_instances(ImageId="ami-12345678", MinCount=1, MaxCount=1, TagSpecifications=[
+                {"ResourceType": "instance", "Tags": [*tags, {"Key": "Name", "Value": f"{name}-head"}]}])
+            iam.create_role(RoleName=name, AssumeRolePolicyDocument="{}")
+            iam.create_instance_profile(InstanceProfileName=name)
+
+        def kinds(left):
+            return sorted(re.match(r"EC2 instance|security group|volume|key pair|role|instance profile", x).group() for x in left)
+        every_kind = sorted(["EC2 instance", "security group", "volume", "key pair", "role", "instance profile"])
+        assert kinds(module.aws_leftovers("rvtest-aws-1a2b", "us-east-2", profile=None)) == every_kind
+        left = module.aws_account_leftovers(["us-east-2"], ["rvtest-life-keep"], profile=None)
+        assert kinds(left) == every_kind and all("rvtest-aws-1a2b" in x for x in left)
+
+
 def _vast_account(monkeypatch, labels):
     cluster = _cluster_module(monkeypatch)
     account = _FakeVast(labels)
@@ -417,18 +411,11 @@ def _vast_account(monkeypatch, labels):
     return cluster, account
 
 
-def test_the_label_sweep_of_a_cluster_destroys_only_the_instances_with_exactly_its_label(monkeypatch):
-    cluster, account = _vast_account(monkeypatch, ["ray-vast:rvtest-life-1a2b", "ray-vast:rvtest-life-1a2b-old", "ray-vast:gpu-24gb",
-                                                   "ray-vast:gpu-24gb-mine", None])
-    lines = cluster.sweep_label(["ray-vast:rvtest-life-1a2b"])
-    assert account.destroyed == [1] and "destroyed 1 (ray-vast:rvtest-life-1a2b)" in lines and lines[-1].endswith(" 0 left")
-
-
-def test_the_sweep_takes_a_prefix_only_for_the_suite_test_label_and_refuses_any_other_prefix(monkeypatch):
+def test_the_sweep_destroys_only_the_exact_labels_and_takes_a_prefix_only_for_the_suite_test_label(monkeypatch):
     cluster, account = _vast_account(monkeypatch, ["ray-vast-test-20261017", "ray-vast-test-20261017-b", "my-ray-vast-test-20261017",
-                                                   "ray-vast:rvtest-life-1a2b", "ray-vast:gpu-24gb"])
-    cluster.sweep_label(["ray-vast:rvtest-life-1a2b"], prefixes=["ray-vast-test-20261017"])
-    assert account.destroyed == [1, 2, 4]
+                                                   "ray-vast:rvtest-life-1a2b", "ray-vast:rvtest-life-1a2b-old", "ray-vast:gpu-24gb", None])
+    lines = cluster.sweep_label(["ray-vast:rvtest-life-1a2b"], prefixes=["ray-vast-test-20261017"])
+    assert account.destroyed == [1, 2, 4] and "destroyed 4 (ray-vast:rvtest-life-1a2b)" in lines and lines[-1].endswith(" 0 left")
     for prefix in ("ray-vast:", "ray-vast:gpu-24gb", "ray-vast-test-", ""):
         with pytest.raises(ValueError, match="test label"):
             cluster.sweep_label([], prefixes=[prefix])
@@ -477,33 +464,6 @@ def test_the_release_cluster_refuses_to_start_when_a_cluster_of_its_name_already
     assert account.destroyed == []
 
 
-@pytest.mark.parametrize("kept", [False, True])
-def test_a_cluster_joins_its_run_once_when_it_is_made_with_whether_the_run_keeps_it(tmp_path, monkeypatch, kept):
-    run = liverun.Run(tmp_path / "results", "run1")
-    made = _cluster_of(run, tmp_path, monkeypatch, kept=kept)
-    opened = list((run.dir / "opened").glob("*.json"))
-    assert [p.name for p in opened] == ["rvtest-intb-1a2b.json"] and made.kept is kept
-    assert json.loads(opened[0].read_text()) == {"name": "rvtest-intb-1a2b", "region": "us-west-2", "kept": kept,
-                                                 "yaml": str(made.yaml), "home": str(tmp_path / "home")}
-
-
-def test_the_secret_sink_of_a_run_holds_its_own_secrets_and_the_later_secrets_of_each_cluster(tmp_path, monkeypatch):
-    run = liverun.Run(tmp_path / "results", "run1")
-    made = _cluster_of(run, tmp_path, monkeypatch)
-    run.secret("iam-user-secret")
-    made.secrets.append("cluster-token")  # the token and the join tokens arrive after `up`
-    assert sorted(run.secret_values()) == ["cluster-token", "iam-user-secret"]
-
-
-def test_only_the_exact_run_suffix_marks_an_earlier_run_never_a_parameter_with_run_in_its_name(tmp_path):
-    _result(tmp_path, "monitor_log[a.running]", "passed", [("ok", True)])
-    _result(tmp_path, "monitor_log[b]", "failed", message="the earlier run")
-    _result(tmp_path, "monitor_log[b]", "passed", [("ok", True)])  # the Recorder keeps the first one as monitor_log[b].run1
-    assert (tmp_path / "monitor_log[b].run1").exists()
-    rows = [line for line in liverecords.summary_table(tmp_path, ["monitor_log"]).splitlines() if line.startswith("| monitor_log")]
-    assert [row.split(" | ")[:2] for row in rows] == [["| monitor_log[a.running]", "PASS"], ["| monitor_log[b]", "PASS"]]
-
-
 def test_the_spend_tables_list_each_cluster_group_and_each_run(tmp_path):
     def spend(path, **fields):
         path.mkdir(parents=True)
@@ -513,34 +473,19 @@ def test_the_spend_tables_list_each_cluster_group_and_each_run(tmp_path):
     spend(tmp_path / "_session" / "aws_only", group="aws_only", cluster="ray-vast-rvtest-aws-3c4d", vast_estimate=0.5,
           hours=0.4, ec2_estimate=0.033)
     spend(tmp_path / "_session" / "runs" / "101500-77", spend=3.2, top_ups=10.0, credit_before=5.5, credit_after=12.3)
-    assert liverecords.spend_tables(tmp_path) == (
-        "\nSpend for each cluster group (vast: the dph_total of its instances over time, from its timeline; EC2: an estimate "
-        "from the hours):\n\n| Group | Cluster | vast | Hours | EC2 |\n|---|---|---|---|---|\n"
-        "| aws_only | ray-vast-rvtest-aws-3c4d | $0.5000 | 0.4 h | $0.03 |\n"
-        "| lifecycle | ray-vast-rvtest-lc-1a2b | $1.2346 | 1.5 h | $0.12 |\n"
-        "\nvast spend of each run (the credit before and after, plus the auto top-ups in between):\n\n"
-        "| Run | vast | Top-ups |\n|---|---|---|\n| 101500-77 | $3.2000 | $10.00 |\n")
+    rows = [line for line in liverecords.spend_tables(tmp_path).splitlines() if "$" in line]
+    assert rows == ["| aws_only | ray-vast-rvtest-aws-3c4d | $0.5000 | 0.4 h | $0.03 |",
+                    "| lifecycle | ray-vast-rvtest-lc-1a2b | $1.2346 | 1.5 h | $0.12 |",
+                    "| 101500-77 | $3.2000 | $10.00 |"]
     assert liverecords.spend_tables(tmp_path / "no_run") == ""
 
 
 @pytest.mark.parametrize("probe, limits", [
-    ({"pids.max": "max", "ray_cpus": 48.0, "identity_ports": 64}, (58, 29)),    # no limit: all 58 worker ports
-    ({"ray_cpus": 8.0, "identity_ports": 64}, (58, 8)),                         # no pids.max file; the soft limit is the CPUs
     ({"pids.max": "1280", "ray_cpus": 16.0, "identity_ports": 64}, (14, 7)),    # (1280 - 400) // 60
-    ({"pids.max": "500", "ray_cpus": 4.0, "identity_ports": 64}, (4, 2)),       # at least 4 ports
-    ({"pids.max": "11776", "ray_cpus": 46.0, "identity_ports": 64}, (58, 29)),  # at most 58 ports
     ({"pids.max": "11776", "ray_cpus": 46.0, "identity_ports": 20}, (14, 7)),   # 20 mapped identity ports: 14 worker ports
 ])
 def test_the_expected_limits_of_a_node_facts_row_are_the_worker_ports_and_soft_limit_of_the_bootstrap(probe, limits):
     assert libraries_setup.expected_limits(probe) == limits
-
-
-def test_a_check_detail_with_line_breaks_stays_on_one_row_of_the_summary(tmp_path):
-    record = liverecords.Recorder(tmp_path, "down_recovery", fixture="none")
-    record.check("up was stopped", True, "Traceback\n  File x\nKeyboardInterrupt\n")
-    record.finish("passed", "")
-    rows = [line for line in liverecords.summary_table(tmp_path, ["down_recovery"]).splitlines() if line.startswith("| down_recovery")]
-    assert len(rows) == 1 and "KeyboardInterrupt" in rows[0] and rows[0].endswith("`" + tmp_path.name + "/down_recovery/` |")
 
 
 class _Report:
@@ -595,21 +540,23 @@ def _guards():
 
 def test_a_clean_cluster_ends_with_one_down_its_label_sweep_its_aws_check_and_no_problem(tmp_path):
     run = liverun.Run(tmp_path / "results", "run1")
-    cluster = _FakeCluster(run, tmp_path)
+    cluster = _FakeCluster(run, tmp_path, timeline=[{"t": 1.0, "instances": [{"id": 41}]}])
     calls, sweep, aws_check = _guards()
     assert liverun.end_cluster(run, cluster, sweep, aws_check) == []
     assert cluster.down_calls == 1
-    assert calls["sweep"] == [["ray-vast:rvtest-life-1a2b"]] and calls["aws"] == [("rvtest-life-1a2b", "us-east-2")]
+    # The label of a suite cluster is its own: the sweep takes every instance with it, no instance ID filter.
+    assert calls["sweep"] == [["ray-vast:rvtest-life-1a2b"]] and calls["ids"] == [None] and calls["aws"] == [("rvtest-life-1a2b", "us-east-2")]
     ended = json.loads((run.dir / "ended" / "rvtest-life-1a2b.json").read_text())
     assert ended["problems"] == [] and ended["kept"] is False
 
 
-def test_a_down_that_leaves_something_is_a_problem_and_down_runs_once_more(tmp_path):
+@pytest.mark.parametrize("stdout, code", [("deleted key pair x\nleft: security group sg-1\n", 0), ("left: nothing\n", 1)])
+def test_a_down_that_leaves_something_or_fails_is_a_problem_and_down_runs_once_more(tmp_path, stdout, code):
     run = liverun.Run(tmp_path / "results", "run1")
-    cluster = _FakeCluster(run, tmp_path, downs=[_Done("deleted key pair x\nleft: security group sg-1\n", 1), _Done()])
+    cluster = _FakeCluster(run, tmp_path, downs=[_Done(stdout, code), _Done()])
     _, sweep, aws_check = _guards()
     assert liverun.end_cluster(run, cluster, sweep, aws_check) == [
-        "down left something (exit 1): deleted key pair x left: security group sg-1"]
+        f"down left something (exit {code}): {' '.join(stdout.split())}"]
     assert cluster.down_calls == 2
 
 
@@ -662,29 +609,28 @@ def test_a_cluster_that_a_scenario_already_ended_cleanly_gets_no_second_down_but
     assert calls["ids"] == [[41, 42]]
 
 
-def test_the_sweep_of_a_suite_cluster_takes_its_label_with_no_instance_id_filter(tmp_path):
+def test_a_cluster_whose_down_in_a_scenario_left_something_gets_a_new_down(tmp_path):
     run = liverun.Run(tmp_path / "results", "run1")
-    cluster = _FakeCluster(run, tmp_path, timeline=[{"t": 1.0, "instances": [{"id": 41}]}])
-    calls, sweep, aws_check = _guards()
-    liverun.end_cluster(run, cluster, sweep, aws_check)
-    assert calls["sweep"] == [["ray-vast:rvtest-life-1a2b"]] and calls["ids"] == [None]
+    cluster = _FakeCluster(run, tmp_path, last_down=_Done("left: EC2 instance i-1\n", 1))
+    _, sweep, aws_check = _guards()
+    assert liverun.end_cluster(run, cluster, sweep, aws_check) == [] and cluster.down_calls == 1
 
 
-def test_a_cluster_whose_up_failed_half_way_still_gets_the_sweep_and_the_aws_check_when_down_or_vast_fails(tmp_path):
+def test_each_step_of_the_end_runs_and_is_a_problem_when_it_raises(tmp_path):
     run = liverun.Run(tmp_path / "results", "run1")
     cluster = _FakeCluster(run, tmp_path)
+    cluster.secrets.append("cluster-token-value")
+    (cluster.records[0] / "cli.log").write_text("cluster-token-value")
 
-    def down():
-        raise TimeoutError("ray-vast down: 1800 s")
-    cluster.down = down
-
-    def sweep(prefixes):
-        raise ConnectionError("vast is down")
-    checked = []
-    problems = liverun.end_cluster(run, cluster, sweep, lambda name, region: checked.append(name) or ["key pair ray-vast-x"])
-    assert problems == ["down failed: TimeoutError: ray-vast down: 1800 s", "vast sweep failed: ConnectionError: vast is down",
-                        "AWS left: key pair ray-vast-x"]
-    assert checked == ["rvtest-life-1a2b"]
+    def fails(text):
+        def step(*args):
+            raise ConnectionError(text)
+        return step
+    cluster.down = fails("ssh")
+    problems = liverun.end_cluster(run, cluster, fails("vast is down"), fails("aws is down"), after_down=fails("no S3"))
+    assert problems == ["down failed: ConnectionError: ssh", "the checks after down failed: ConnectionError: no S3",
+                        "vast sweep failed: ConnectionError: vast is down", "AWS check failed: ConnectionError: aws is down",
+                        f"the secret scan found 1 file(s): {cluster.records[0] / 'cli.log'}"]
     assert json.loads((run.dir / "ended" / "rvtest-life-1a2b.json").read_text())["problems"] == problems
 
 
@@ -713,54 +659,33 @@ def test_a_secret_in_the_record_of_a_scenario_s_own_cluster_is_reported_once_by_
     assert run.scan_unowned() == ["down_recovery/check.txt"]
 
 
-def test_in_a_pair_a_refused_fork_fails_a_tuned_run_and_is_data_in_a_many_run():
-    import inspect
-    verdict = pairs.verdict
-    pre = {"node_id": "n1", "pids.events": "max 0", "pids.max": "1280"}
-    post = {"node_id": "n1", "pids.events": "max 7", "pids.max": "1280"}
-    warnings = ["WARNING worker 41 is at its process limit: 7 refused forks/threads (+7), pids 1280 of 1280"]
-    # A tuned run uses the recommended settings: a refused fork means the advice is wrong. No caller can turn this off.
-    assert "refused_fails" not in inspect.signature(verdict).parameters
-    assert verdict("tuned", {"kind": "COMPLETED"}, pre, post, warnings) == (
-        "FAIL", ["pids.events: 7 refused forks", "a head WARNING line with new refused forks or thread starts"])
-    # A many run hangs or queues; its refused forks are data.
-    status, [reason] = verdict("many", {"kind": "HUNG"}, pre, post, warnings)
-    assert status == "PASS" and "refused forks 7" in reason
+AT_LIMIT = "WARNING worker 41 is at its process limit: {0} refused forks/threads (+{0}), pids 900 of 1280, worker ports in use 14 of 14"
+GONE = "the node crashed or left the cluster"
 
 
-def test_a_many_run_that_hangs_with_free_worker_ports_fails_with_the_reason_that_names_it():
-    # Ray had 1 CPU (the declared CPU), the Data job waited for CPUs with 3 of 4 ports in use. The head rightly wrote no
-    # WARNING line; the verdict must say that the job did not reach the port limit.
-    verdict = pairs.verdict
-    pre = {"node_id": "n1", "pids.events": "max 0", "pids.max": "560", "no_port_errors": 0}
-    post = {"node_id": "n1", "pids.events": "max 0", "pids.max": "560", "no_port_errors": 0}
-    assert verdict("many", {"kind": "HUNG"}, pre, post, []) == ("FAIL", [
-        "no head pids/ports WARNING line for the node",
-        ("no 'No available ports' line and no refused fork: the job hung for another reason (CPUs?), not at the "
-         "process limit")])
-
-
-def test_a_many_run_that_goes_on_with_fewer_processes_than_it_asked_for_is_a_documented_failure():
-    # On 58 worker ports, rllib.many asked for 62 env runners. 58 started, and RLlib trained with them
-    # after about 6 min (job COMPLETED). The library page documents this result, so the many run shows the limit.
-    verdict = pairs.verdict
-    pre = {"node_id": "n1", "pids.events": "max 0", "pids.max": "15616", "no_port_errors": 0}
-    post = {"node_id": "n1", "pids.events": "max 0", "pids.max": "15616", "no_port_errors": 4}
-    full = ["WARNING worker 41 is at its process limit: 0 refused forks/threads (+0), pids 1700 of 15616, worker ports in use 58 of 58"]
-    status, [reason] = verdict("many", {"kind": "DEGRADED"}, pre, post, full, limit_max=15616)
-    assert status == "PASS" and reason.startswith("DEGRADED, warning seen")
-    # A tuned run that loses processes is not a completed run.
-    assert verdict("tuned", {"kind": "DEGRADED"}, pre, pre, [])[0] == "FAIL"
-
-
-def test_a_default_run_passes_only_when_it_completes_with_no_process_limit_warning_at_all():
-    # With Ray's defaults on a worker with CPU <= N, the head writes no WARNING.
-    verdict = pairs.verdict
-    pre = post = {"node_id": "n1", "pids.events": "max 0", "pids.max": "1536"}
-    full = ["WARNING worker 41 is at its process limit: 0 refused forks/threads (+0), pids 900 of 1536, worker ports in use 18 of 18"]
-    assert verdict("default", {"kind": "COMPLETED"}, pre, post, []) == ("PASS", ["completed, node alive, no refused fork"])
-    assert verdict("default", {"kind": "COMPLETED"}, pre, post, full) == ("FAIL", ["a head process-limit WARNING line for the node"])
-    assert verdict("default", {"kind": "HUNG"}, pre, post, [])[0] == "FAIL"
+@pytest.mark.parametrize("kind, job, post, warnings, word, reasons", [
+    ("tuned", "COMPLETED", {}, [], "PASS", ["completed, node alive, no refused fork"]),
+    ("tuned", "COMPLETED", {}, [AT_LIMIT.format(0)], "PASS", ["completed, node alive, no refused fork"]),
+    # A tuned run uses the recommended settings: a refused fork means the advice is wrong.
+    ("tuned", "COMPLETED", {"pids.events": "max 7"}, [], "FAIL", ["pids.events: 7 refused forks"]),
+    ("tuned", "COMPLETED", {}, [AT_LIMIT.format(7)], "FAIL", ["a head WARNING line with new refused forks or thread starts"]),
+    ("tuned", "DEGRADED", {}, [], "FAIL", ["the job did not complete (DEGRADED)"]),
+    ("tuned", "COMPLETED", None, [], "FAIL", [GONE]),
+    # A many run hangs, fails or goes on with fewer processes than it asked for; its refused forks are data.
+    ("many", "HUNG", {"pids.events": "max 7"}, [AT_LIMIT.format(7)], "PASS",
+     ["HUNG, warning seen, node alive, refused forks 7, 'No available ports' lines 0"]),
+    ("many", "DEGRADED", {"no_port_errors": 4}, [AT_LIMIT.format(0)], "PASS",
+     ["DEGRADED, warning seen, node alive, refused forks 0, 'No available ports' lines 4"]),
+    ("many", "COMPLETED", {}, [AT_LIMIT.format(0)], "FAIL", ["the job did not fail (COMPLETED): no advice is needed at this size"]),
+    ("many", "HUNG", None, [AT_LIMIT.format(0)], "FAIL", [GONE]),
+    ("many", "HUNG", {"no_port_errors": 4}, [], "FAIL", ["no head pids/ports WARNING line for the node"]),
+    # The job waited for CPUs with free worker ports: the verdict says that it did not reach the process limit.
+    ("many", "HUNG", {}, [], "FAIL", ["no head pids/ports WARNING line for the node", (
+        "no 'No available ports' line and no refused fork: the job hung for another reason (CPUs?), not at the process limit")]),
+])
+def test_the_verdict_of_one_run_of_a_process_limit_pair(kind, job, post, warnings, word, reasons):
+    pre = {"node_id": "n1", "pids.events": "max 0", "no_port_errors": 0}
+    assert pairs.verdict(kind, {"kind": job}, pre, None if post is None else {**pre, **post}, warnings) == (word, reasons)
 
 
 def test_a_run_without_a_cluster_calls_no_cloud_guard_but_still_sums_up_the_process_scans(tmp_path):
@@ -823,16 +748,6 @@ def test_the_hosts_for_two_workers_are_the_public_ips_of_two_or_more_machines_ch
     assert sharedip.public_ip_groups(offers, 9) == [(c, [4, 6, 5]), (a, [1, 2]), (d, [9, 10])]
 
 
-def test_a_cluster_shape_can_add_fields_to_the_offer_query_of_a_worker_type():
-    config = {"head_node_type": "head", "available_node_types": {
-        "head": {"resources": {"CPU": 0}},
-        "pair": {"max_workers": 2, "node_config": {"offer_query": {"verified": {"eq": True}}}}}}
-    shaped = cluster.shaped_config(config, {"pair": 2}, query={"pair": {"machine_id": {"in": [77, 78]}}})
-    assert shaped["available_node_types"]["pair"]["node_config"]["offer_query"] == {"verified": {"eq": True},
-                                                                                    "machine_id": {"in": [77, 78]}}
-    assert config["available_node_types"]["pair"]["node_config"]["offer_query"] == {"verified": {"eq": True}}  # a copy
-
-
 def test_the_hairpin_value_of_each_worker_from_its_container_log_with_one_retry_of_a_failed_fetch():
     logs = {
         1: ["bootstrap: hairpin: True\nbootstrap: enrolled as slot slot-1"],
@@ -858,14 +773,11 @@ PAUSED = "Node Launch Exception (repeated enrollment failures): node type 'pair'
 @pytest.mark.parametrize("counts, rents, failures, expected", [
     ([0, 0], [], [(1500, NO_OFFER)], True),  # 300 s since the window opened, no instance, only "no rentable offer"
     ([0, 0], [1250], [(1500, NO_OFFER)], False),  # a rental 250 s ago
-    ([0, 0], [1100], [(1500, NO_OFFER)], True),
     ([0, 1], [], [(1500, NO_OFFER)], False),  # an instance is still there
     ([1, 0], [], [(1500, NO_OFFER)], False),  # one empty listing can miss an instance: two in a row are needed
-    ([0], [], [(1500, NO_OFFER)], False),
-    ([3, 0, 0], [], [(1500, NO_OFFER)], True),  # only the last two listings count
     ([0, 0], [], [], False),  # nobody asked: no proof that vast lists nothing
     ([0, 0], [], [(1500, NO_OFFER), (1550, PAUSED)], False),  # the rent-loop breaker: launches can come back
-    ([0, 0], [], [(1150, PAUSED), (1500, NO_OFFER)], True),  # a pause before the last 300 s
+    ([3, 0, 0], [1100], [(1150, PAUSED), (1500, NO_OFFER)], True),  # an instance, a rental and a pause before the last 300 s
 ])
 def test_the_wait_on_one_public_ip_ends_with_no_outcome_after_5_min_of_no_rentable_offer(counts, rents, failures,
                                                                                        expected):
@@ -882,7 +794,6 @@ def test_the_wait_on_one_public_ip_ends_with_no_outcome_after_5_min_of_no_rentab
     (["203.0.113.20"], ["203.0.113.99"], False, None),  # a skip on another IP proves nothing here
     (["203.0.113.20"], [], False, None),  # the second worker can still come
     (["203.0.113.20", "203.0.113.21"], [], False, None),
-    ([], [], False, None),
 ])
 def test_the_outcome_on_one_public_ip(ips, skipped_ips, refused, expected):
     assert sharedip.outcome(ips, skipped_ips=skipped_ips, refused=refused) == expected

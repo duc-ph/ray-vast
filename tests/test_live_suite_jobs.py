@@ -52,10 +52,10 @@ def test_a_job_that_succeeds_gives_its_status_its_result_line_and_its_log(tmp_pa
     script = tmp_path / "work.py"
     script.write_text("print('hi')\n")
     ray = FakeRay(statuses=("PENDING", "RUNNING", "SUCCEEDED"),
-                  log='starting\nLB_RESULT core FAIL {"n": 1}\nLB_RESULT core PASS {"n": 2, "nodes": ["a"]}\nend\n')
+                  log='starting\nJOB_RESULT core FAIL {"n": 1}\nJOB_RESULT core PASS {"n": 2, "nodes": ["a"]}\nend\n')
 
     job = livejob.run(ENV, ["python", "work.py"], working_dir=livejob.workdir(script), out_dir=tmp_path, name="core",
-                      prefix="LB_RESULT", ray=ray)
+                      prefix="JOB_RESULT", ray=ray)
 
     assert job.status == "SUCCEEDED"
     assert (job.word, job.data) == ("PASS", {"n": 2, "nodes": ["a"]})  # the last result line counts
@@ -67,7 +67,7 @@ def test_a_job_that_succeeds_gives_its_status_its_result_line_and_its_log(tmp_pa
 def test_a_failed_job_without_a_result_line_gives_no_result_with_the_status_and_the_log_tail(tmp_path):
     ray = FakeRay(statuses=("RUNNING", "FAILED"), log="".join(f"line {i}\n" for i in range(30)) + "Traceback: boom\n")
 
-    job = livejob.run(ENV, ["python", "-c", "x"], working_dir=tmp_path, out_dir=tmp_path, name="c9_x", prefix="C9_RESULT",
+    job = livejob.run(ENV, ["python", "-c", "x"], working_dir=tmp_path, out_dir=tmp_path, name="x", prefix="JOB_RESULT",
                       ray=ray)
 
     assert job.status == "FAILED"
@@ -76,8 +76,8 @@ def test_a_failed_job_without_a_result_line_gives_no_result_with_the_status_and_
 
 
 def test_a_result_line_that_does_not_parse_gives_bad_result_with_the_line(tmp_path):
-    for line in ('LB_RESULT tune PASS {"results": 6', "LB_RESULT tune"):
-        job = livejob.run(ENV, ["python", "x.py"], out_dir=tmp_path, name="tune", prefix="LB_RESULT", ray=FakeRay(log=line + "\n"))
+    for line in ('JOB_RESULT tune PASS {"results": 6', "JOB_RESULT tune"):
+        job = livejob.run(ENV, ["python", "x.py"], out_dir=tmp_path, name="tune", prefix="JOB_RESULT", ray=FakeRay(log=line + "\n"))
 
         assert job.status == "SUCCEEDED"
         assert job.word == livejob.BAD_RESULT
@@ -96,37 +96,24 @@ def test_a_job_still_running_at_its_timeout_is_stopped(tmp_path):
 
 def test_the_secrets_go_to_the_job_but_into_no_file_log_result_or_command_line(tmp_path):
     """The runtime env (with an S3 secret key in its env vars) goes to `ray job submit` in a file of mode 600, never on the
-    command line (`ps` shows it to every user of the machine). The file is gone after the submit."""
-    secret = "wJalrXUtnFEMI/K7MDENG"
-    ray = FakeRay(log=f"env AWS_SECRET_ACCESS_KEY={secret}\nLB_RESULT data FAIL " + json.dumps({"error": f"denied for {secret}"}) + "\n")
-    runtime_env = {"pip": ["boto3"], "env_vars": {"AWS_SECRET_ACCESS_KEY": secret, "LB_OUT": "s3://b/out"}}
+    command line (`ps` shows it to every user of the machine). The file is gone after the submit. An AWS access key ID
+    (AKIA... for a user key, ASIA... for a session key) is redacted also when the caller did not name it as a secret."""
+    secret, key_id, session_id = "wJalrXUtnFEMI/K7MDENG", "AKIA" + "EXAMPLEKEYID0001", "ASIA" + "EXAMPLEKEYID0002"
+    ray = FakeRay(log=f"env AWS_SECRET_ACCESS_KEY={secret} AWS_ACCESS_KEY_ID={key_id}\nJOB_RESULT data FAIL "
+                      + json.dumps({"error": f"denied for {secret} {session_id}"}) + "\n")
+    runtime_env = {"pip": ["boto3"], "env_vars": {"AWS_ACCESS_KEY_ID": key_id, "AWS_SECRET_ACCESS_KEY": secret, "JOB_OUT": "s3://b/out"}}
 
-    job = livejob.run(ENV, ["python", "x.py"], out_dir=tmp_path, name="data", prefix="LB_RESULT", runtime_env=runtime_env,
+    job = livejob.run(ENV, ["python", "x.py"], out_dir=tmp_path, name="data", prefix="JOB_RESULT", runtime_env=runtime_env,
                       secrets=[secret], ray=ray)
 
     assert not [arg for arg in ray.commands[0] if secret in arg]
     assert json.loads(ray.runtime_env_file["text"]) == runtime_env and ray.runtime_env_file["mode"] == "0o600"
     assert not ray.runtime_env_file["path"].exists()
-    assert not [p.name for p in tmp_path.iterdir() if secret in p.read_text()]
+    texts = [*(p.read_text() for p in tmp_path.iterdir()), job.log, job.stop().stdout, job.logs()]
+    assert not [text for text in texts for value in (secret, key_id, session_id) if value in text]
     submitted = (tmp_path / "data_submit.txt").read_text()
     assert "<redacted>" in submitted and "s3://b/out" in submitted
-    assert secret not in job.log and job.data == {"error": "denied for <redacted>"}
-    assert secret not in job.stop().stdout + job.logs()
-
-
-def test_an_aws_access_key_id_is_redacted_in_every_file_and_text_of_the_job_like_a_secret_key(tmp_path):
-    """The runtime env of an S3 job has the IAM test user's access key ID next to its secret key. A key ID (AKIA... for a
-    user key, ASIA... for a session key) is redacted too, also when the caller did not name it as a secret."""
-    key_id, session_id = "AKIA" + "EXAMPLEKEYID0001", "ASIA" + "EXAMPLEKEYID0002"
-    ray = FakeRay(log=f"AWS_ACCESS_KEY_ID={key_id}\nLB_RESULT data FAIL " + json.dumps({"error": f"denied for {session_id}"}) + "\n")
-
-    job = livejob.run(ENV, ["python", "x.py"], out_dir=tmp_path, name="data", prefix="LB_RESULT",
-                      runtime_env={"env_vars": {"AWS_ACCESS_KEY_ID": key_id, "LB_OUT": "s3://b/out"}}, ray=ray)
-
-    assert json.loads(ray.runtime_env_file["text"])["env_vars"]["AWS_ACCESS_KEY_ID"] == key_id  # the job gets it
-    assert not [p.name for p in tmp_path.iterdir() if key_id in p.read_text() or session_id in p.read_text()]
-    assert "AWS_ACCESS_KEY_ID=<redacted>" in job.log and job.data == {"error": "denied for <redacted>"}
-    assert "<redacted>" in (tmp_path / "data_submit.txt").read_text()
+    assert job.data == {"error": "denied for <redacted> <redacted>"}
 
 
 def test_a_runtime_env_that_cannot_be_written_leaves_no_file_with_its_secrets(tmp_path, monkeypatch):
@@ -135,7 +122,7 @@ def test_a_runtime_env_that_cannot_be_written_leaves_no_file_with_its_secrets(tm
     runtime_env = {"env_vars": {"AWS_SECRET_ACCESS_KEY": "wJalrXUtnFEMI/K7MDENG", "BAD": object()}}
 
     with pytest.raises(TypeError):
-        livejob.run(ENV, ["python", "x.py"], out_dir=tmp_path / "out", name="data", prefix="LB_RESULT",
+        livejob.run(ENV, ["python", "x.py"], out_dir=tmp_path / "out", name="data", prefix="JOB_RESULT",
                     runtime_env=runtime_env, ray=FakeRay())
 
     assert not list(tmp_path.glob("rvjob-env-*"))
@@ -155,7 +142,7 @@ def test_a_job_without_wait_is_a_handle_that_the_caller_stops_then_waits_for(tmp
 def test_a_submit_that_fails_gives_submit_failed_and_the_redacted_output(tmp_path):
     ray = FakeRay(submit_exit=1, submit_output="error: bad runtime env {'AWS_SECRET_ACCESS_KEY': 'sekrit'}\n")
 
-    job = livejob.run(ENV, ["python", "x.py"], out_dir=tmp_path, name="x", prefix="LB_RESULT", secrets=["sekrit"], ray=ray)
+    job = livejob.run(ENV, ["python", "x.py"], out_dir=tmp_path, name="x", prefix="JOB_RESULT", secrets=["sekrit"], ray=ray)
 
     assert job.status == livejob.SUBMIT_FAILED and job.word == livejob.NO_RESULT
     assert "bad runtime env" in job.log and "sekrit" not in job.log
@@ -214,9 +201,9 @@ def test_a_many_run_proves_its_hang_only_with_the_warning_and_2_minutes_without_
 def test_a_job_whose_hang_is_proven_is_stopped_at_once_and_ends_hung_with_the_proof(tmp_path):
     proof = {"warning": WARNING, "quiet_s": 120.0, "progress": []}
     answers = iter([None, None, proof])
-    ray = FakeRay(statuses=("RUNNING",), log="C10_PARAMS {'trials': 62}\n")
+    ray = FakeRay(statuses=("RUNNING",), log="JOB_PARAMS {'trials': 62}\n")
 
-    job = livejob.run(ENV, ["python", "c10_tune.py", "many"], out_dir=tmp_path, name="tune.many", prefix="C10_RESULT",
+    job = livejob.run(ENV, ["python", "pair_tune.py", "many"], out_dir=tmp_path, name="tune.many", prefix="JOB_RESULT",
                       wait=False, ray=ray).wait(hung=lambda: next(answers))
 
     assert ray.stopped == 1

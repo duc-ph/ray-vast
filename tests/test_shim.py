@@ -65,16 +65,29 @@ def shimmed(tmp_path):
     return run
 
 
-def test_bind_any_on_localhost_port_binds_loopback(shimmed):
-    name = shimmed(f"""
-        s = socket.socket(); s.bind(("0.0.0.0", {shimmed.lp}))
-        print(json.dumps(s.getsockname()))
+# gRPC makes dual-stack AF_INET6 sockets and passes IPv4 addresses as ::ffff:a.b.c.d.
+@pytest.mark.parametrize("family, prefix, any_address", [("AF_INET", "", "0.0.0.0"), ("AF_INET6", "::ffff:", "::")])
+def test_bind_and_connect_go_to_loopback_on_a_localhost_port_and_to_the_private_ip_on_other_ports(shimmed, family, prefix, any_address):
+    port = free_port()
+    names = shimmed(f"""
+        def sock():
+            s = socket.socket(socket.{family}); s.settimeout(5)
+            if s.family == socket.AF_INET6:
+                s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+            return s
+        out = []
+        for bind_to, port in (("{any_address}", {shimmed.lp}), ("{prefix}{PUBLIC}", {port})):
+            server, c = sock(), sock()
+            server.bind((bind_to, port)); server.listen()
+            c.connect(("{prefix}{PUBLIC}", port))
+            out += [server.getsockname()[:2], c.getpeername()[:2]]
+        print(json.dumps(out))
     """)
-    assert name == ["127.0.0.1", shimmed.lp]
+    assert names == [[f"{prefix}127.0.0.1", shimmed.lp]] * 2 + [[f"{prefix}{PRIVATE}", port]] * 2
 
 
 def test_second_bind_to_localhost_port_in_same_process_works(shimmed):
-    # Ray's dashboard agent binds its job port to the node IP, then to 127.0.0.1 (the v2 bug).
+    # Ray's dashboard agent binds its job port to the node IP, then to 127.0.0.1.
     names = shimmed(f"""
         a = socket.socket(); a.bind(("{PUBLIC}", {shimmed.lp})); a.listen()
         b = socket.socket(); b.bind(("127.0.0.1", {shimmed.lp})); b.listen()
@@ -83,81 +96,16 @@ def test_second_bind_to_localhost_port_in_same_process_works(shimmed):
     assert names == [["127.0.0.1", shimmed.lp], ["127.0.0.1", shimmed.lp]]
 
 
-def test_bind_public_ip_binds_private_ip(shimmed):
-    port = free_port()
-    name = shimmed(f"""
-        s = socket.socket(); s.bind(("{PUBLIC}", {port}))
-        print(json.dumps(s.getsockname()))
-    """)
-    assert name == [PRIVATE, port]
-
-
-def test_connect_public_ip_on_localhost_port_reaches_loopback_listener(shimmed):
-    peer = shimmed(f"""
-        server = socket.socket(); server.bind(("127.0.0.1", {shimmed.lp})); server.listen()
-        c = socket.socket(); c.settimeout(5); c.connect(("{PUBLIC}", {shimmed.lp}))
-        print(json.dumps(c.getpeername()))
-    """)
-    assert peer == ["127.0.0.1", shimmed.lp]
-
-
-def test_connect_public_ip_reaches_private_ip_listener(shimmed):
-    port = free_port()
-    peer = shimmed(f"""
-        server = socket.socket(); server.bind(("{PRIVATE}", {port})); server.listen()
-        c = socket.socket(); c.settimeout(5); c.connect(("{PUBLIC}", {port}))
-        print(json.dumps(c.getpeername()))
-    """)
-    assert peer == [PRIVATE, port]
-
-
 def test_other_addresses_and_ports_pass_through(shimmed):
     port, other_port = free_port(), free_port()
     names = shimmed(f"""
         a = socket.socket(); a.bind(("127.0.0.3", {port}))
         b = socket.socket(); b.bind(("0.0.0.0", {other_port})); b.listen()
         c = socket.socket(); c.settimeout(5); c.connect(("127.0.0.1", {other_port}))
-        print(json.dumps([a.getsockname(), b.getsockname(), c.getpeername()]))
+        d = socket.socket(socket.AF_INET6); d.bind(("::1", {shimmed.lp}))
+        print(json.dumps([a.getsockname(), b.getsockname(), c.getpeername(), d.getsockname()[:2]]))
     """)
-    assert names == [["127.0.0.3", port], ["0.0.0.0", other_port], ["127.0.0.1", other_port]]
-
-
-def test_plain_ipv6_address_passes_through_also_on_localhost_port(shimmed):
-    name = shimmed(f"""
-        s = socket.socket(socket.AF_INET6); s.bind(("::1", {shimmed.lp}))
-        print(json.dumps(s.getsockname()[:2]))
-    """)
-    assert name == ["::1", shimmed.lp]
-
-
-# gRPC makes dual-stack AF_INET6 sockets and passes IPv4 addresses as ::ffff:a.b.c.d.
-def test_ipv6_any_on_localhost_port_binds_loopback(shimmed):
-    name = shimmed(f"""
-        s = socket.socket(socket.AF_INET6); s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
-        s.bind(("::", {shimmed.lp}))
-        print(json.dumps(s.getsockname()[:2]))
-    """)
-    assert name == ["::ffff:127.0.0.1", shimmed.lp]
-
-
-def test_ipv4_mapped_public_ip_binds_and_connects_to_private_ip(shimmed):
-    port = free_port()
-    names = shimmed(f"""
-        server = socket.socket(socket.AF_INET6); server.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
-        server.bind(("::ffff:{PUBLIC}", {port})); server.listen()
-        c = socket.socket(socket.AF_INET6); c.settimeout(5); c.connect(("::ffff:{PUBLIC}", {port}))
-        print(json.dumps([server.getsockname()[:2], c.getpeername()[:2]]))
-    """)
-    assert names == [[f"::ffff:{PRIVATE}", port], [f"::ffff:{PRIVATE}", port]]
-
-
-def test_ipv4_mapped_public_ip_on_localhost_port_connects_to_loopback(shimmed):
-    peer = shimmed(f"""
-        server = socket.socket(); server.bind(("127.0.0.1", {shimmed.lp})); server.listen()
-        c = socket.socket(socket.AF_INET6); c.settimeout(5); c.connect(("::ffff:{PUBLIC}", {shimmed.lp}))
-        print(json.dumps(c.getpeername()[:2]))
-    """)
-    assert peer == ["::ffff:127.0.0.1", shimmed.lp]
+    assert names == [["127.0.0.3", port], ["0.0.0.0", other_port], ["127.0.0.1", other_port], ["::1", shimmed.lp]]
 
 
 def test_failed_rewritten_connect_keeps_errno(shimmed):
@@ -205,7 +153,7 @@ def test_log_has_one_line_for_each_rewrite(shimmed):
 
 
 def test_log_survives_overwritten_environment_memory(shimmed):
-    # Ray's setproctitle overwrites the environment strings of the process (the v3 bug). This clears the
+    # Ray's setproctitle overwrites the environment strings of the process. This clears the
     # RAYVAST_SHIM_LOG value in place, then makes one rewrite.
     port = free_port()
     shimmed(f"""

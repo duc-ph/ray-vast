@@ -11,7 +11,7 @@ import ray
 from ray import tune
 from ray.tune import Checkpoint
 
-from jobcommon import SMALL, error_info, result, short, start, storage_settings, wait_for_nodes
+from jobcommon import SMALL, error_info, result, short, start, wait_for_nodes
 
 ID = "tune_checkpoint"
 start(ID, 1200)
@@ -28,10 +28,10 @@ def trainable(config):
             tune.report({"step": step, "node": node}, checkpoint=Checkpoint.from_directory(d))
 
 
-storage, storage_fs = storage_settings()
+storage = os.environ.get("JOB_STORAGE")
 try:
     grid = tune.Tuner(tune.with_resources(trainable, {"cpu": 1}), param_space={"i": tune.grid_search(list(range(2 if SMALL else 4)))},
-                      run_config=tune.RunConfig(name="tune_checkpoint", storage_path=storage, storage_filesystem=storage_fs),
+                      run_config=tune.RunConfig(name="tune_checkpoint", storage_path=storage),
                       tune_config=tune.TuneConfig(metric="step", mode="max")).fit()
 except Exception as e:
     result(ID, "LIMIT", dict(error_info(e), storage=storage))

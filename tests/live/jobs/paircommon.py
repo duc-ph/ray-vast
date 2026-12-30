@@ -1,14 +1,12 @@
 # Shared parts of the process-limit pair jobs (pair_*.py). Stdlib and Ray only.
-# A job runs one workload in one mode and prints one final line: `JOB_RESULT <id> COMPLETED|HUNG|ERROR <json>`, then ends the
+# A job runs one workload in one mode and prints one final line: `JOB_RESULT <id> COMPLETED|HUNG|ERROR|DEGRADED <json>`, then ends the
 # process. The job does not decide PASS or FAIL for a "many" test: the live test (pairs.verdict) does, with the node limits
-# before and after the job and the head log. Functional jobs (the RLlib modes spread, learners, learners_split) print `JOB_RESULT <id> PASS|FAIL|LIMIT <json>`.
+# before and after the job and the head log.
 # Environment:
 #   JOB_GUARD_S=S    the wall-clock guard: after S seconds the job prints HUNG (with its progress) and ends
 #   JOB_PORTS=N      the worker ports of the target node (the live test passes the value of node_limits.py; else the job reads it)
 #   JOB_CPUS=N       the Ray CPUs of the target node (same rule)
 #   JOB_SCALE=F      multiplies the "many" sizes (local check: < 1 for a small box)
-#   JOB_WAIT_S=S     how long a job waits for its worker nodes (default 900)
-#   JOB_MIN_NODES=N  worker nodes a functional job needs (default 1; RLlib spread and learners_split: 2)
 import json
 import os
 import re
@@ -21,7 +19,6 @@ from pathlib import Path
 import ray
 
 RESERVE = 4  # worker processes that Ray's libraries start next to the user's work (Serve proxy, Data and Train helpers)
-WAIT_S = float(os.environ.get("JOB_WAIT_S", "900"))
 SCALE = float(os.environ.get("JOB_SCALE", "1"))
 T0 = time.time()
 PROGRESS = {}  # the job updates it; a HUNG line includes it
@@ -29,16 +26,14 @@ _lock = threading.Lock()
 _done = False
 
 
-def start(test_id, guard_s, on_hang=None):
-    """Connect to Ray, start the wall-clock guard, print the start line. Returns the mode (sys.argv[1], default 'many').
-    When the guard fires, it calls on_hang(guard_s) if given (functional jobs), else it prints HUNG."""
+def start(test_id, guard_s):
+    """Connect to Ray, start the wall-clock guard, print the start line. Returns the mode (sys.argv[1], default 'many'). When the guard
+    fires, it prints HUNG."""
     mode = sys.argv[1] if len(sys.argv) > 1 else "many"
     guard_s = float(os.environ.get("JOB_GUARD_S", guard_s))
 
     def guard():
         time.sleep(guard_s)
-        if on_hang:
-            on_hang(guard_s)
         finish(test_id, mode, "HUNG", {"guard_s": guard_s, "progress": dict(PROGRESS)})
     threading.Thread(target=guard, daemon=True).start()
     print(f"JOB_START {test_id} {mode} {T0:.1f} guard_s={guard_s}", flush=True)
@@ -60,20 +55,7 @@ def finish(test_id, mode, kind, data):
         data = dict(data, mode=mode, elapsed_s=round(time.time() - T0, 1), alive_nodes=alive)
         print(f"JOB_RESULT {test_id} {kind} {json.dumps(data, default=str, sort_keys=True)}", flush=True)
         sys.stderr.flush()
-        os._exit({"COMPLETED": 0, "HUNG": 3, "ERROR": 1}[kind])
-
-
-def result(test_id, status, data):
-    """Functional jobs: print the JOB_RESULT line and end the process. Exit 0 PASS, 1 FAIL, 2 LIMIT."""
-    global _done
-    with _lock:
-        if _done:
-            return
-        _done = True
-        data = dict(data, elapsed_s=round(time.time() - T0, 1))
-        print(f"JOB_RESULT {test_id} {status} {json.dumps(data, default=str, sort_keys=True)}", flush=True)
-        sys.stderr.flush()
-        os._exit({"PASS": 0, "FAIL": 1, "LIMIT": 2}[status])
+        os._exit({"COMPLETED": 0, "HUNG": 3, "ERROR": 1, "DEGRADED": 1}[kind])
 
 
 def error_info(exc):
@@ -158,15 +140,3 @@ def target():
         cpus, ports = float(limits["CPU"]), int(limits["ports"])
     print(f"JOB_TARGET cpus={cpus} ports={ports} budget={ports - RESERVE}", flush=True)
     return cpus, ports, ports - RESERVE
-
-
-def wait_for_nodes(test_id, nodes, gpus_per_node=0):
-    """Wait up to JOB_WAIT_S for `nodes` worker nodes with GPU >= gpus_per_node (functional jobs). Print FAIL and end if not."""
-    deadline = time.time() + WAIT_S
-    while True:
-        found = {k: v for k, v in worker_nodes().items() if v.get("GPU", 0) >= gpus_per_node}
-        if len(found) >= nodes:
-            return found
-        if time.time() > deadline:
-            result(test_id, "FAIL", {"error": f"needs {nodes} worker node(s) with GPU >= {gpus_per_node}; found {len(found)}"})
-        time.sleep(5)

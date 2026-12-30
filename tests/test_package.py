@@ -32,40 +32,17 @@ def installed(tmp_path_factory):
 
 
 @pytest.mark.slow  # builds a wheel or an sdist
-def test_wheel_is_pure_python(installed):
-    _, wheel = installed
+def test_the_installed_wheel_has_the_command_and_every_data_file(installed):
+    bin_dir, wheel = installed
     assert wheel.name.endswith("-py3-none-any.whl")
-
-
-@pytest.mark.slow  # builds a wheel or an sdist
-def test_console_script_prints_help(installed):
-    bin_dir, _ = installed
     result = subprocess.run([str(bin_dir / "ray-vast"), "--help"], capture_output=True, text=True, check=False)
-    assert result.returncode == 0
-    for command in ("up", "down", "attach", "dashboard"):
-        assert command in result.stdout
-
-
-@pytest.mark.slow  # builds a wheel or an sdist
-def test_package_data_is_found_after_install(installed):
-    bin_dir, _ = installed
-    code = (
-        "from importlib.resources import files\n"
-        "r = files('ray_vast')\n"
-        "print((r/'shim'/'librayvast_shim.so').is_file(), (r/'worker'/'bootstrap.py').is_file(),"
-        " (r/'worker'/'bootloader.sh').is_file(), any((r/'examples').iterdir()),"
-        " (r/'iam'/'ray-vast-head-boundary.json').is_file(), (r/'iam'/'ray-vast-user.json').is_file())\n"
-    )
-    result = subprocess.run([str(bin_dir / "python"), "-c", code], capture_output=True, text=True, check=True)
-    assert result.stdout.split() == ["True"] * 6
-
-
-@pytest.mark.slow  # builds a wheel or an sdist
-def test_installed_shim_has_committed_sha256(installed):
-    bin_dir, _ = installed
-    code = "from importlib.resources import files; print(files('ray_vast').joinpath('shim/librayvast_shim.so').read_bytes().hex())"
-    result = subprocess.run([str(bin_dir / "python"), "-c", code], capture_output=True, text=True, check=True)
-    assert hashlib.sha256(bytes.fromhex(result.stdout.strip())).hexdigest() == COMMITTED_SHIM_SHA256
+    assert result.returncode == 0 and all(command in result.stdout for command in ("up", "down", "attach", "dashboard"))
+    code = "from importlib.resources import files; print(files('ray_vast'))"
+    package = Path(subprocess.run([str(bin_dir / "python"), "-c", code], capture_output=True, text=True, check=True).stdout.strip())
+    source = PROJECT / "src" / "ray_vast"
+    data = [p.relative_to(source) for p in source.rglob("*") if p.is_file() and "__pycache__" not in p.parts]
+    assert Path("shim/librayvast_shim.so") in data and Path("examples/gpu-24gb.yaml") in data
+    assert [str(p) for p in data if not (package / p).is_file() or (package / p).read_bytes() != (source / p).read_bytes()] == []
 
 
 @pytest.fixture(scope="module")
@@ -125,10 +102,7 @@ def test_twine_accepts_the_wheel_and_the_sdist_and_the_metadata_names_ray_and_py
                           timeout=300, check=False)
     assert done.returncode == 0, done.stdout + done.stderr
     with zipfile.ZipFile(wheel) as z:
-        names = z.namelist()
-        metadata = z.read(next(n for n in names if n.endswith("METADATA"))).decode()
-    for need in ("ray_vast/examples/gpu-24gb.yaml", "ray_vast/examples/gpu-80gb.yaml", "ray_vast/examples/cpu-heavy.yaml"):
-        assert need in names
+        metadata = z.read(next(n for n in z.namelist() if n.endswith("METADATA"))).decode()
     assert re.search(r"Requires-Dist: ray\[default\]>=2\.59", metadata) and "Requires-Python: >=3.10" in metadata
 
 

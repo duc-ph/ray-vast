@@ -81,16 +81,6 @@ def test_two_workers_with_the_same_public_ip_both_join_and_the_idle_one_is_remov
     cluster.assert_live([busy])
 
 
-def test_ray_gets_the_declared_cpu_on_a_host_with_a_cpu_quota_of_96_percent(make_cluster):
-    # vast gives a quota of 0.96 x cpu_cores_effective: 1.92 cores for an offer with 2. The head accepts 90% or more.
-    cluster = make_cluster(docker_args=["--cpus", "1.92"])
-    cluster.write_config(cpu=2)  # the node type declares 2
-    cluster.start_head()
-
-    result = hold(cluster, 1)
-    assert [n["cpu"] for n in result["nodes"]] == [2]  # the declared CPU, not floor(1.92) = 1
-
-
 def hold_two_workers_that_passed_the_token_check(cluster):
     hold(cluster, 2)
     for instance_id in cluster.fake.live_ids():
@@ -119,10 +109,11 @@ def test_head_silence_makes_each_worker_report_and_destroy_itself(make_cluster):
 
 
 def test_container_restart_is_refused_a_second_enrollment_and_destroys_itself(make_cluster):
-    cluster = make_cluster()
-    cluster.write_config(idle_timeout_minutes=30)
+    # vast gives a quota of 0.96 x cpu_cores_effective: 1.92 cores for an offer with 2. The head accepts 90% or more.
+    cluster = make_cluster(docker_args=["--cpus", "1.92"])
+    cluster.write_config(cpu=2, idle_timeout_minutes=30)
     cluster.start_head()
-    hold(cluster, 1)
+    assert [n["cpu"] for n in hold(cluster, 1)["nodes"]] == [2]  # Ray gets the declared CPU, not floor(1.92) = 1
     (instance,) = cluster.fake.live_ids()
     name = cluster.fake.name_of(instance)
 

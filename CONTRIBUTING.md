@@ -37,8 +37,8 @@ The checks use no secrets. They do not run the other slow tests or the live test
 
 | Marker | Meaning | Command |
 |---|---|---|
-| (none) | Fast. No container and no long wait. About 2 minutes. | `scripts/dev check` |
-| `slow` | Containers, a local Ray cluster or real timers. It needs Docker. No cost. | `scripts/dev slow` |
+| (none) | Fast. No container and no long wait. About 1 minute. | `scripts/dev check` |
+| `slow` | Containers, a local Ray cluster or real timers. It needs Docker. About 10 minutes. No cost. | `scripts/dev slow` |
 | `live` | Real AWS or vast.ai (`tests/live/`). It can cost money. | `scripts/dev live` |
 
 ### Rules

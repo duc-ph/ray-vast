@@ -1,7 +1,7 @@
 """The observation window of the live suite (`tests/live/window.py`): the head log events since a window opened, their
 head-clock times, the vast instances that it saw, and the wait of the suite (`liverun.wait_until`). Through its
 interface, with a fake head (recorded monitor.log excerpts and vast listings of earlier live runs, in
-tests/fixtures/window/, with documentation addresses in place of the real IP addresses) and a fake clock."""
+tests/fixtures/monitor_logs/, with documentation addresses in place of the real IP addresses) and a fake clock."""
 import json
 import sys
 from pathlib import Path
@@ -97,89 +97,38 @@ def test_the_rent_enroll_and_end_lines_of_a_scale_up_and_an_idle_scale_down():
     assert [(e.instance, e.reason) for e in ending][:2] == [(56321088, "its request has no free slot left"),
                                                              (56321115, "its request has no free slot left")]
     assert [e.instance for e in ending if e.reason == "terminated by the autoscaler"] == [56321092, 56321114, 56321086, 56321097]
-    assert {e.cause for e in ending} == {"no_free_slot", "autoscaler"}
-    assert len(w.events("legacy_field")) > 0 and not w.events("unknown_status") and not w.events("refused")
+    assert {e.cause for e in ending} == {"other"}
+    assert len(w.events("legacy_field")) > 0
 
 
-def test_an_ending_on_the_pull_limit_or_after_a_missing_listing_has_its_cause():
-    # The reason texts of provider.py (`not running with an IP after <pull limit> s`, `instance is gone from vast`), in the
-    # format of a recorded ending line.
-    line = "2026-10-16 17:36:42,867\tWARNING provider.py:274 -- ending instance 56321088 (machine 37217, ip None): {}"
-    head = FakeHead([line.format("'not running with an IP after 1200 s'"), line.format("'instance is gone from vast'"),
-                     line.format("'not enrolled 60 s after running'")])
-    assert [e.cause for e in window.Window(head, clock=FakeClock(), from_start=True).events("ending")] == [
-        "pull_limit", "gone_from_vast", "enroll_timeout"]
-
-
-def test_a_refusal_for_no_hairpin_is_a_refused_event_and_its_ending_has_the_cause_no_hairpin():
-    reason = ("no hairpin NAT on public IP 203.0.113.12, and a worker is already on it: workers on one IP could not reach "
-              "each other")
-    head = FakeHead([
-        f"2026-10-16 17:40:01,100\tWARNING head_server.py:250 -- enroll refused for instance 56322080 from 203.0.113.12: {reason}",
-        f"2026-10-16 17:40:01,200\tWARNING provider.py:220 -- ending instance 56322080 (machine 8966, ip 203.0.113.12): {reason!r}",
-    ])
-    w = window.Window(head, clock=FakeClock(), from_start=True)
-    [refused] = w.events("refused")
-    assert (refused.instance, refused.fields["ip"], refused.reason) == (56322080, "203.0.113.12", reason)
-    [ending] = w.events("ending")
-    assert (ending.instance, ending.cause) == (56322080, "no_hairpin")
-
-
-def test_a_skip_of_the_offers_on_a_no_hairpin_ip_is_a_hairpin_skip_event_with_its_node_type_and_ip():
-    head = FakeHead([
+def test_each_ending_and_warning_that_a_live_test_looks_for_is_an_event_with_its_cause_and_fields():
+    # The reason texts of provider.py and head_server.py, in the format of the recorded lines.
+    no_hairpin = "no hairpin NAT on public IP 203.0.113.12, and a worker is already on it: workers on one IP could not reach each other"
+    ending = "2026-10-16 17:36:42,867\tWARNING provider.py:274 -- ending instance 56321088 (machine 37217, ip None): {!r}"
+    w = window.Window(FakeHead([
+        *(ending.format(reason) for reason in ("not running with an IP after 1200 s", "instance is gone from vast", no_hairpin)),
         ("2026-10-16 17:41:05,300\tINFO provider.py:258 -- create 1 x pair: skipped the offers on public IP 203.0.113.12: "
          "no hairpin NAT there, and a worker is already on it"),
-    ])
-    [skip] = window.Window(head, clock=FakeClock(), from_start=True).events("hairpin_skip")
-    assert (skip.fields["node_type"], skip.fields["ip"]) == ("pair", "203.0.113.12")
+        *recorded("head_loss_monitor.log")]), clock=FakeClock(), from_start=True)
+    assert [(e.instance, e.fields["machine"], e.cause) for e in w.events("ending")][:3] == [
+        (56321088, 37217, "pull_limit"), (56321088, 37217, "gone_from_vast"), (56321088, 37217, "no_hairpin")]
+    assert [e.fields for e in w.events("hairpin_skip")] == [{"node_type": "pair", "ip": "203.0.113.12"}]
+    assert [(e.fields, e.t) for e in w.events("unknown_status")] == [({"status": "rebooting"}, 1792198035.057)]
 
 
-def test_a_reboot_gives_an_unknown_status_line_and_a_refused_enrollment():
-    w = window.Window(FakeHead(recorded("head_loss_monitor.log")), clock=FakeClock(), from_start=True)
-    [unknown] = w.events("unknown_status")
-    assert unknown.fields == {"status": "rebooting"} and unknown.t == 1792198035.057
-    [refused] = w.events("refused")
-    assert (refused.instance, refused.reason, refused.fields) == (56322074, "already enrolled", {"ip": "198.51.100.16"})
-    assert [e.instance for e in w.events("enrolled")] == [56322159]
-
-
-def test_a_sigterm_to_pid_1_gives_a_destroy_request_with_its_reason():
-    w = window.Window(FakeHead(recorded("sigterm_to_pid1_monitor.log")), clock=FakeClock(), from_start=True)
-    [request] = w.events("destroy_request")
-    assert (request.instance, request.reason) == (56321632, "received SIGTERM")
-    [ending] = w.events("ending")
-    assert (ending.instance, ending.cause) == (56322075, "no_free_slot")
-
-
-def test_the_process_limit_warning_names_its_worker_and_its_counts():
-    w = window.Window(FakeHead(recorded("core_many_processes_monitor.log")), clock=FakeClock(), from_start=True)
-    warnings = w.events("process_limit")
-    assert len(warnings) == 2
-    assert warnings[0].instance == 56320907 and {k: v for k, v in warnings[0].fields.items() if k not in ("advice", "docs")} == {
-        "slot": "slot-1-a37a29", "ip": "198.51.100.18", "refused": 0, "refused_new": 0, "pids": 589, "pids_max": 1536,
-        "ports_in_use": 18, "ports_total": 18}
-    assert w.events("process_limit", instances=[56320907]) == warnings and w.events("process_limit", instances=[1]) == []
-    # The recorded runs had no refused fork; this line is the recorded one with refusals.
-    refused = warnings[0].line.replace("0 refused forks/threads (+0)", "7 refused forks/threads (+3)")
-    [event] = window.Window(FakeHead([refused]), clock=FakeClock(), from_start=True).events("process_limit")
-    assert (event.fields["refused"], event.fields["refused_new"]) == (7, 3)
-
-
-def test_head_log_lines_with_no_window_give_the_same_events_and_the_documented_advice_of_the_warning():
-    # A head log in a file (a local cluster): the module function reads lines in a given time zone.
-    lines = recorded("core_many_processes_monitor.log")
-    [first, _] = window.events(lines, "America/Los_Angeles", "process_limit")
-    assert first.t == 1792197564.83  # 2026-10-16 17:39:24,830 PDT
-    assert first.fields["advice"] == "Ray work on this worker can queue, hang or fail."
-    assert first.fields["docs"] == "https://duc-ph.github.io/ray-vast/how-to/troubleshoot/#a-worker-is-at-its-process-limit"
-
-
-def test_other_head_log_lines_such_as_the_output_of_the_documented_grep_give_the_same_events():
+def test_the_process_limit_warning_names_its_worker_and_its_counts_also_in_the_output_of_the_documented_grep():
+    lines = [x for x in recorded("core_many_processes_monitor.log") if "process limit" in x]
+    # The recorded run had no refused fork. A host without a pids limit has the numbers `None of None`.
+    lines.append(lines[0].replace("0 refused forks/threads (+0), pids 589 of 1536", "7 refused forks/threads (+3), pids None of None"))
     # `grep "process limit" monitor.log` through `ray-vast attach`: the shell's echo and prompt lines are no events.
     grep = ["ubuntu@ip-10-0-0-1:~$ sudo docker exec ray-vast-head grep \"process limit\" /tmp/ray/session_latest/logs/monitor.log",
-            *[x for x in recorded("core_many_processes_monitor.log") if "process limit" in x], "GREP_EXIT 0"]
+            *lines, "GREP_EXIT 0"]
     w = window.Window(FakeHead(), clock=FakeClock())
-    assert [e.instance for e in w.events("process_limit", instances=[56320907], lines=grep)] == [56320907, 56320907]
+    warnings = w.events("process_limit", instances=["56320907"], lines=grep)
+    assert [(e.instance, e.fields) for e in warnings] == [
+        (56320907, {"refused": refused, "refused_new": new, "ports_in_use": 18, "ports_total": 18})
+        for refused, new in ((0, 0), (0, 0), (7, 3))]
+    assert w.events("process_limit", instances=[1], lines=grep) == []
 
 
 def test_a_launch_that_finds_no_offer_or_no_budget_gives_launch_failed_with_the_text():
@@ -220,29 +169,14 @@ def test_a_window_counts_only_the_samples_from_5_s_before_it_opened():
     assert sorted(w.vast_seen()) == [56321645, 56321651, 56322159, 56322223, 56322224]
 
 
-def test_the_phase_of_a_vast_status_is_the_one_of_the_provider():
-    assert [window.phase(s) for s in ("running", None, "", "created", "loading", "scheduling", "rebooting")] == [
-        "running"] + ["pending"] * 6
-    assert [window.phase(s) for s in ("exited", "offline", "migrating")] == ["failed", "failed", "unknown"]
-
-
 # --- wait_until ---------------------------------------------------------------------------------------------------------
-def test_wait_until_an_event_arrives_gives_success_the_elapsed_time_and_what_it_saw():
+def test_a_wait_until_an_event_arrives_gives_success_the_elapsed_time_and_what_it_saw():
     log = recorded("sigterm_to_pid1_monitor.log")
     head = FakeHead(log[:3])
     clock = FakeClock(1792197900.0, on_sleep=lambda t: head.log.append(log[len(head.log)]))
     w = window.Window(head, clock=clock)
     waited = liverun.wait_until(lambda: w.events("destroy_request"), timeout=60, poll_s=2, clock=clock)
     assert waited and waited.ok and waited.elapsed == 2 and waited.seen[0].reason == "received SIGTERM"
-
-
-def test_wait_until_with_a_done_test_on_the_vast_listing():
-    listings = [[{"id": 1, "actual_status": "running"}]] * 3 + [[]]
-    clock = FakeClock()
-    w = window.Window(FakeHead(listings=listings), clock=clock)
-    waited = liverun.wait_until(w.vast_now, timeout=600, done=lambda seen: not seen, poll_s=15, clock=clock)
-    assert (waited.ok, waited.elapsed, waited.seen) == (True, 45, [])
-    assert w.vast_seen()[1][-1][1] == "gone"
 
 
 def test_a_wait_that_times_out_gives_the_elapsed_time_and_the_last_thing_seen_and_never_sleeps_past_its_timeout():

@@ -7,6 +7,8 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 from fakes import containers
 
 TESTS = Path(__file__).resolve().parent
@@ -45,23 +47,16 @@ def removed(tmp_path):
     return [line.split()[2:] for line in (tmp_path / "calls.txt").read_text().splitlines() if line.startswith("rm -f")]
 
 
-def test_a_sigterm_removes_the_containers_of_the_process(tmp_path):
+@pytest.mark.parametrize("ends_by", ["SIGTERM", "KeyboardInterrupt"])
+def test_a_process_that_is_stopped_removes_its_containers_only(tmp_path, ends_by):
     env = fake_docker(tmp_path, ["rvlocal-1-head"])  # pid 1 (init) is alive: a concurrent run, never removed
-    proc = child(tmp_path, env, "time.sleep(60)")
+    proc = child(tmp_path, env, "time.sleep(60)" if ends_by == "SIGTERM" else "raise KeyboardInterrupt")
     try:
         assert proc.stdout.readline() == "ready\n"
-        proc.send_signal(signal.SIGTERM)
-        assert proc.wait(timeout=20) == -signal.SIGTERM  # the process still ends as a SIGTERM ends it
-    finally:
-        proc.kill()
-    assert removed(tmp_path)[-1] == [f"rvlocal-{proc.pid}-head", f"rvworker-{proc.pid}-w-1"]
-
-
-def test_a_keyboard_interrupt_removes_the_containers_of_the_process(tmp_path):
-    env = fake_docker(tmp_path, ["rvlocal-1-head"])
-    proc = child(tmp_path, env, "raise KeyboardInterrupt")
-    try:
-        proc.wait(timeout=20)
+        if ends_by == "SIGTERM":
+            proc.send_signal(signal.SIGTERM)
+        code = proc.wait(timeout=20)
+        assert ends_by != "SIGTERM" or code == -signal.SIGTERM  # the process still ends as a SIGTERM ends it
     finally:
         proc.kill()
     assert removed(tmp_path)[-1] == [f"rvlocal-{proc.pid}-head", f"rvworker-{proc.pid}-w-1"]
