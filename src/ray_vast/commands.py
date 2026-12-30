@@ -12,7 +12,6 @@ Decisions:
   version>` from PyPI. Without `--wheel`, the head runs the same code as the CLI.
 - `down` terminates the head first, so its autoscaler cannot rent new workers while the vast sweep runs.
 """
-import argparse
 import json
 import os
 import re
@@ -96,7 +95,7 @@ class Ssh:
         """Run `command` on the head and return its stdout. The command line must hold no secret; secrets go in `stdin`."""
         try:
             done = subprocess.run(["ssh", *self._options, f"{SSH_USER}@{ip}", command], input=stdin, capture_output=True,
-                                  text=True, timeout=timeout)
+                                  text=True, timeout=timeout, check=False)
         except subprocess.TimeoutExpired:
             raise SshError(f"ssh {ip}: timed out after {timeout} s: {command[:120]}") from None
         if done.returncode != 0:
@@ -104,7 +103,8 @@ class Ssh:
         return done.stdout
 
     def copy(self, ip, local, remote):
-        done = subprocess.run(["scp", *self._options, str(local), f"{SSH_USER}@{ip}:{remote}"], capture_output=True, text=True, timeout=300)
+        done = subprocess.run(["scp", *self._options, str(local), f"{SSH_USER}@{ip}:{remote}"], capture_output=True,
+                              text=True, timeout=300, check=False)
         if done.returncode != 0:
             raise SshError(f"scp to {ip}: exit {done.returncode}\n{done.stderr[-600:]}")
 

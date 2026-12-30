@@ -5,6 +5,7 @@ import botocore.exceptions
 
 from .vast_api import label
 
+
 class SgQuotaError(Exception):
     """No security group of the cluster has room for another worker IP."""
 

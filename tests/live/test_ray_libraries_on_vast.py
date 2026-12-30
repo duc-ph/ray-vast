@@ -27,13 +27,13 @@ import urllib.request
 from pathlib import Path
 
 import pytest
-from ray_vast.worker.bootstrap import worker_ports_and_soft_limit
 
 import livejob
 from cluster import BIN, JOBS, free_port, vast, wait_port
 from libraries_setup import doc_snippet, expected_limits, host_facts, n_and_cpu, node_facts
 from liverun import wait_until
 from pairs import TORCH_ENV, events_max, verdict
+from ray_vast.worker.bootstrap import worker_ports_and_soft_limit
 
 pytestmark = pytest.mark.timeout(0)  # hours-long tests: no pytest-timeout (each job has its own)
 DOCS = Path(__file__).resolve().parents[2] / "docs"
@@ -164,7 +164,7 @@ def test_jobs_workflow(record, libraries, env, where):
     running = wait_until(sleeper.status_now, 300, done=lambda status: status == "RUNNING", poll_s=5)
     record.check("the sleeper job is RUNNING (within 300 s)", running.ok, running.seen or running.error)
     ray = str(BIN / "ray")
-    listed = subprocess.run([ray, "job", "list", "--address", env["RAY_ADDRESS"]], env=env, capture_output=True, text=True, timeout=120)
+    listed = subprocess.run([ray, "job", "list", "--address", env["RAY_ADDRESS"]], env=env, capture_output=True, text=True, timeout=120, check=False)
     with open(record.dir / "follow.out", "w") as f:  # --follow streams until the job ends: read it for 30 s
         follow = subprocess.Popen([ray, "job", "logs", "--address", env["RAY_ADDRESS"], "--follow", sid], env=env, stdout=f,
                                   stderr=subprocess.STDOUT)
@@ -211,7 +211,7 @@ def test_core_functions_and_the_core_snippet(record, libraries, env, where):
 
 @pytest.mark.parametrize("where", ["gpu"])
 def test_data_shuffles_with_the_tuned_settings(record, libraries, env, where):
-    rows, n, cpu = gpu_workers(libraries, env, record)
+    _, n, _ = gpu_workers(libraries, env, record)
     for mode, torch in (("shuffle", False), ("gpu", True)):
         job = libraries.job(env, ["python", "data_tuned.py", mode], record.dir, name=f"data_{mode}",
                             working_dir=livejob.workdir(JOBS / "data_tuned.py", JOB_COMMON),
@@ -392,10 +392,10 @@ def test_train_snippet_with_2_gpus_and_s3(record, libraries, env, s3, where):
 @pytest.mark.parametrize("where", ["gpu", "big-a"])
 def test_data_snippet_on_s3(record, libraries, env, s3, where):
     if where == "gpu":
-        rows, n, cpu = gpu_workers(libraries, env, record)
+        rows, n, _ = gpu_workers(libraries, env, record)
     else:
         rows = [one_worker(libraries, env, record)]
-        n, cpu = n_and_cpu(libraries, rows)
+        n, _ = n_and_cpu(libraries, rows)
     # The input: about 3 GB of parquet in s3://<bucket>/data/in, written by a job on the host of the test. So it runs
     # after the workers are in place: with no worker, the input job makes no progress.
     parquet_in = {"path": f"s3://{s3.bucket}/data/in", "rows": PARQUET_ROWS}
@@ -511,7 +511,7 @@ def test_process_limit_pairs_on_a_worker_with_more_cpus_than_processes(record, l
                 diagnose(libraries, env, node, job, diag)
             hung = None
             if kind == "many":
-                hung = livejob.HangRule(lambda: next((e.line for e in w.events("process_limit", instances=[node["container_id"]])), None),
+                hung = livejob.HangRule(lambda w=w: next((e.line for e in w.events("process_limit", instances=[node["container_id"]])), None),
                                         job.progress)
             status, log = job.wait(hung=hung).status, job.log
             libraries.job(env, ["python", "cleanup.py"], record.dir, name=f"{pair}_cleanup", working_dir=wd, timeout=300)

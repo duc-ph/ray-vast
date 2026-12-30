@@ -3,6 +3,7 @@
 # PASS: 40 concurrent calls answer, and the replica actors are on >= JOB_MIN_NODES nodes (20 sequential
 # calls all went to one replica, so the old check on the answering nodes failed although both replicas ran), each with 1 GPU id and CUDA.
 import collections
+import math
 
 from ray import serve
 
@@ -25,14 +26,14 @@ class GpuModel:
     def __call__(self, request=None):
         import ray
         value = float((self.weights @ self.weights).sum().item())
-        return dict(node_info(), device=self.device, gpu_ids=[str(g) for g in ray.get_gpu_ids()], finite=value == value)
+        return dict(node_info(), device=self.device, gpu_ids=[str(g) for g in ray.get_gpu_ids()], finite=not math.isnan(value))
 
 
 
 def replica_actor_nodes(app, deployment):
     """The nodes of the ALIVE replica actors of the deployment (Ray state API)."""
-    from ray.util.state import list_actors
     import ray
+    from ray.util.state import list_actors
     actors = list_actors(address=ray.get_runtime_context().gcs_address, filters=[("state", "=", "ALIVE")], limit=10000, raise_on_missing_output=False)
     return sorted(short(a.node_id) for a in actors if a.class_name.startswith(f"ServeReplica:{app}:{deployment}"))
 

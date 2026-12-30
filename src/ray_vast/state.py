@@ -12,7 +12,6 @@ Rules for callers:
 import secrets
 import threading
 from dataclasses import dataclass, field
-from typing import Optional
 
 # Blocklist lifetime by failure kind, in seconds.
 BLOCK_TTL = {"security": 30 * 86400, "network": 86400, "timeout": 86400}
@@ -25,7 +24,7 @@ class Slot:
     node_type: str
     tags: dict = field(default_factory=dict)
     status: str = "uninitialized"
-    instance_id: Optional[int] = None  # vast instance of the enrolled worker, once filled
+    instance_id: int | None = None  # vast instance of the enrolled worker, once filled
 
 
 @dataclass
@@ -35,18 +34,18 @@ class Candidate:
     offer_id: int
     machine_id: int
     node_type: str  # the node type that the provider rented it for; it enrolls into any free slot of this type
-    public_ip: Optional[str] = None
+    public_ip: str | None = None
     rented_at: float = 0.0
-    running_at: Optional[float] = None
-    last_seen_at: Optional[float] = None  # the last reconcile pass whose vast listing had the instance
+    running_at: float | None = None
+    last_seen_at: float | None = None  # the last reconcile pass whose vast listing had the instance
     dph_total: float = 0.0
     gpus: int = 0  # the declared GPU of the node type, set by the provider at rent time (GPU is exact)
     cpus: int = 0  # the declared CPU of the node type, set by the provider at rent time (Ray gets this count)
-    last_heartbeat: Optional[float] = None  # set by the head server on each worker heartbeat
-    limit_warned_at: Optional[float] = None  # when the head server last logged the process-limit warning
+    last_heartbeat: float | None = None  # set by the head server on each worker heartbeat
+    limit_warned_at: float | None = None  # when the head server last logged the process-limit warning
     limit_warned_refused: int = 0  # the count of refused forks/threads in that warning
     pull_limit_s: float = 900.0  # the provider's limit for "rented, not yet running" (image pull)
-    join_token: Optional[str] = field(default=None, repr=False)  # secret; valid until the candidate enrolls or ends
+    join_token: str | None = field(default=None, repr=False)  # secret; valid until the candidate enrolls or ends
 
 
 @dataclass
@@ -75,7 +74,7 @@ class ClusterState:
         """`slot-<n>-<random6>`; it becomes RAY_CLOUD_INSTANCE_ID, so it is unique for the life of the provider."""
         with self.lock:
             self._slot_count += 1
-            return "slot-%d-%s" % (self._slot_count, secrets.token_hex(3))
+            return f"slot-{self._slot_count}-{secrets.token_hex(3)}"
 
     def add_slot(self, slot):
         with self.lock:

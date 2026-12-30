@@ -46,7 +46,7 @@ def build_offer_query(node_type_config, name):
             if field in MB_FIELDS:
                 for v in value if isinstance(value, list) else [value]:
                     if isinstance(v, bool) or not isinstance(v, (int, float)):
-                        raise ValueError(f"{where}: value {v!r} is not a number")
+                        raise ValueError(f"{where}: value {v!r} is not a number")  # noqa: TRY004 - every config error is a ValueError
                     if v < 1000:
                         raise ValueError(f"{where}: value {v} is below 1000; the unit is MB")
         for lower_op in ("gte", "gt"):
@@ -64,6 +64,7 @@ def build_offer_query(node_type_config, name):
         "rentable": {"eq": True},
     }
     merged = dict(user_query)
+    at_or_above = lambda v, floor: isinstance(v, (int, float)) and v >= floor
     for field, condition in added.items():
         user = user_query.get(field)
         where = f"node type {name!r}: offer_query field {field!r}"
@@ -72,8 +73,8 @@ def build_offer_query(node_type_config, name):
         elif field in ("cpu_cores_effective", "direct_port_count"):
             floor = condition["gte"]
             eq_or_in = [user["eq"]] if "eq" in user else user.get("in")
-            at_or_above = lambda v: isinstance(v, (int, float)) and v >= floor
-            if not (at_or_above(user.get("gte")) or at_or_above(user.get("gt")) or (eq_or_in and all(at_or_above(v) for v in eq_or_in))):
+            if not (at_or_above(user.get("gte"), floor) or at_or_above(user.get("gt"), floor)
+                    or (eq_or_in and all(at_or_above(v, floor) for v in eq_or_in))):
                 raise ValueError(f"{where} is {user}, which is looser than the added filter {condition}")
         elif user != condition and not (field == "num_gpus" and user == {"in": [condition["eq"]]}):
             raise ValueError(f"{where} is {user}, but ray-vast sets it to {condition} from the node type")

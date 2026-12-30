@@ -10,15 +10,15 @@ from moto import mock_aws
 
 LIVE = Path(__file__).resolve().parent / "live"
 sys.path.insert(0, str(LIVE))  # the live suite imports its modules by their own names, as its conftest does
-import cluster  # noqa: E402
-import libraries_setup  # noqa: E402
-import livepoller  # noqa: E402
-import liverecords  # noqa: E402
-import liverun  # noqa: E402
-import liveschedule  # noqa: E402
-import pairs  # noqa: E402
-import sharedip  # noqa: E402
-from fakes.provider_env import offer  # noqa: E402
+import cluster
+import libraries_setup
+import livepoller
+import liverecords
+import liverun
+import liveschedule
+import pairs
+import sharedip
+from fakes.provider_env import offer
 
 
 def test_a_finished_record_writes_result_json_with_outcome_checks_and_evidence(tmp_path):
@@ -151,13 +151,13 @@ def _inner_run(tmp_path, wait=False, **env):
 @pytest.mark.slow
 @pytest.mark.parametrize("env", [{}, {"UP_FAILS": "1"}, {"INTERRUPT": "1"}], ids=["normal end", "up fails", "Ctrl-C in a test"])
 def test_down_runs_once_the_cluster_was_asked_for_also_when_up_fails_or_a_test_is_interrupted(tmp_path, env):
-    code, out = _inner_run(tmp_path, **env)
+    _, out = _inner_run(tmp_path, **env)
     assert (tmp_path / "up").exists() and (tmp_path / "down").exists(), out
 
 
 @pytest.mark.slow
 def test_sigterm_during_a_test_still_runs_down(tmp_path):
-    code, out = _inner_run(tmp_path, wait=True, WAIT="1")
+    _, out = _inner_run(tmp_path, wait=True, WAIT="1")
     assert (tmp_path / "started").exists() and (tmp_path / "down").exists(), out
 
 
@@ -339,8 +339,8 @@ def test_a_cluster_that_joined_the_run_but_never_ended_is_a_problem_and_the_fina
     problems, kept = liverun.end_of_run(run.dir, "ray-vast-test-20261016", sweep, lambda regions, skip: [])
     assert problems == ["vast sweep failed: RuntimeError: vast is down",
                         "gpu-24gb joined the run but did not end: run HOME=/h/gpu-24gb ray-vast down /r/gpu-24gb.yaml",
-                        "rvtest-lib-big-a-1a2b joined the run but did not end: run HOME=/h/rvtest-lib-big-a-1a2b ray-vast down "
-                        "/r/rvtest-lib-big-a-1a2b.yaml"]
+                        ("rvtest-lib-big-a-1a2b joined the run but did not end: run HOME=/h/rvtest-lib-big-a-1a2b ray-vast down "
+                         "/r/rvtest-lib-big-a-1a2b.yaml")]
     assert kept == []
 
 
@@ -607,7 +607,7 @@ def test_a_clean_cluster_ends_with_one_down_its_label_sweep_its_aws_check_and_no
 def test_a_down_that_leaves_something_is_a_problem_and_down_runs_once_more(tmp_path):
     run = liverun.Run(tmp_path / "results", "run1")
     cluster = _FakeCluster(run, tmp_path, downs=[_Done("deleted key pair x\nleft: security group sg-1\n", 1), _Done()])
-    calls, sweep, aws_check = _guards()
+    _, sweep, aws_check = _guards()
     assert liverun.end_cluster(run, cluster, sweep, aws_check) == [
         "down left something (exit 1): deleted key pair x left: security group sg-1"]
     assert cluster.down_calls == 2
@@ -631,7 +631,7 @@ def test_the_secret_scan_of_a_cluster_reads_its_own_records_only_never_a_directo
         (tmp_path / "results" / scenario / "probe.log").write_text("token: cluster-token-value\n")
     cluster.records.append(tmp_path / "results" / "node_facts")
     cluster.secrets.append("cluster-token-value")  # it arrives after `up`
-    calls, sweep, aws_check = _guards()
+    _, sweep, aws_check = _guards()
     assert liverun.end_cluster(run, cluster, sweep, aws_check) == [
         f"the secret scan found 1 file(s): {tmp_path / 'results' / 'node_facts' / 'probe.log'}"]
 
@@ -708,7 +708,7 @@ def test_a_secret_in_the_record_of_a_scenario_s_own_cluster_is_reported_once_by_
     record.evidence("check.txt", "iam-user-secret")    # the scenario's own file: no cluster owns it
     own = _FakeCluster(run, tmp_path, name="rvtest-own-1a2b")
     own.records = [record.dir / "a"]
-    calls, sweep, aws_check = _guards()
+    _, sweep, aws_check = _guards()
     assert liverun.end_cluster(run, own, sweep, aws_check) == [f"the secret scan found 1 file(s): {record.dir / 'a' / 'cli.log'}"]
     assert run.scan_unowned() == ["down_recovery/check.txt"]
 
@@ -736,8 +736,8 @@ def test_a_many_run_that_hangs_with_free_worker_ports_fails_with_the_reason_that
     post = {"node_id": "n1", "pids.events": "max 0", "pids.max": "560", "no_port_errors": 0}
     assert verdict("many", {"kind": "HUNG"}, pre, post, []) == ("FAIL", [
         "no head pids/ports WARNING line for the node",
-        "no 'No available ports' line and no refused fork: the job hung for another reason (CPUs?), not at the "
-        "process limit"])
+        ("no 'No available ports' line and no refused fork: the job hung for another reason (CPUs?), not at the "
+         "process limit")])
 
 
 def test_a_many_run_that_goes_on_with_fewer_processes_than_it_asked_for_is_a_documented_failure():

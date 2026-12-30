@@ -1,5 +1,6 @@
 import copy
 import importlib.metadata
+import itertools
 import json
 import os
 import select
@@ -201,7 +202,7 @@ def test_up_waits_for_cloud_init_then_needs_only_a_working_docker(aws, cluster_y
     (bin_dir / "sudo").write_text(f"#!/bin/sh\n[ \"$1 $2\" = \"docker info\" ] && exit {docker_exit}\nexit 99\n")
     for tool in bin_dir.iterdir():
         tool.chmod(0o755)
-    done = subprocess.run(["bash", "-c", wait], env={"PATH": f"{bin_dir}:/usr/bin:/bin"})
+    done = subprocess.run(["bash", "-c", wait], env={"PATH": f"{bin_dir}:/usr/bin:/bin"}, check=False)
     assert (done.returncode == 0) is ready, (wait, done.returncode)
 
 
@@ -216,7 +217,7 @@ def test_up_starts_the_head_container_and_keeps_secrets_off_command_lines(aws, c
     assert container_command[:4] == ["ray", "start", "--head", "--block"]
     assert not any(o.startswith("--restart") for o in options)
     assert "--network" in options and options[options.index("--network") + 1] == "host"
-    env = dict(o.split("=", 1) for flag, o in zip(options, options[1:]) if flag == "-e")
+    env = dict(o.split("=", 1) for flag, o in itertools.pairwise(options) if flag == "-e")
     secrets_dir = f"/home/ubuntu/ray-vast-{CLUSTER}/secrets"
     assert (env["RAY_enable_autoscaler_v2"], env["RAY_USE_TLS"], env["RAY_AUTH_MODE"]) == ("1", "1", "token")
     assert env["RAY_AUTH_TOKEN_PATH"] == f"{secrets_dir}/token" and env["RAY_TLS_SERVER_KEY"] == f"{secrets_dir}/head.key"
@@ -513,7 +514,7 @@ def home(aws, monkeypatch, tmp_path):
 def fake_ssh(monkeypatch):
     """Replaces the `Ssh` class (a subprocess boundary); records how it was built. `fake_ssh.fake` is the FakeSsh it hands out."""
     class Holder:
-        built = []
+        built = []  # noqa: RUF012 - each test gets its own class
         fake = FakeSsh()
         real = commands.Ssh
     monkeypatch.setattr(commands, "Ssh", lambda key_file, known_hosts: Holder.built.append((key_file, known_hosts)) or Holder.fake)
@@ -619,7 +620,7 @@ def test_main_up_progress_lines_reach_a_pipe_at_once(cluster_yaml, wheel, tmp_pa
 def running_cluster(aws, home, fake_ssh, cluster_yaml, wheel, monkeypatch):
     assert main_up(cluster_yaml, wheel) == 0
     monkeypatch.setattr(commands, "Ssh", fake_ssh.real)  # attach and dashboard use the real class, over a patched subprocess
-    return [i for i in commands._head_instances(aws.client("ec2"), CLUSTER)][0]["PublicIpAddress"]
+    return commands._head_instances(aws.client("ec2"), CLUSTER)[0]["PublicIpAddress"]
 
 
 def test_main_attach_opens_a_shell_on_the_head_with_the_generated_key(running_cluster, home, cluster_yaml, monkeypatch):

@@ -266,7 +266,7 @@ def _run(tmp_path, suite, *args, extra_env=None):
     env.update(HOME=str(tmp_path / "home"), MARK_DIR=str(marks), RAYVAST_LIVE_RESULTS=str(tmp_path / "results"), **(extra_env or {}))
     done = subprocess.run([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-p", "liveoptions", "-o", "addopts=", "-q", *args,
                            str(suite)],
-                          cwd=suite, env=env, capture_output=True, text=True, timeout=300)
+                          cwd=suite, env=env, capture_output=True, text=True, timeout=300, check=False)
     events = []
     for line in ((marks / "events.log").read_text() if (marks / "events.log").exists() else "").splitlines():
         parts = line.split()
@@ -380,7 +380,7 @@ def test_a_release_cluster_with_a_foreign_name_joins_the_run_and_is_ended_once_b
 
 @pytest.mark.slow
 def test_a_secret_in_a_record_is_found_once_by_the_end_of_the_cluster_that_owns_the_record_else_by_the_process_scan(tmp_path):
-    code, out, events = _run(tmp_path, _suite(tmp_path), "-n", "4", extra_env={"LEAK": "1"})
+    code, _, _ = _run(tmp_path, _suite(tmp_path), "-n", "4", extra_env={"LEAK": "1"})
     assert code != 0
     teardowns = {group: json.loads((tmp_path / "results" / "_session" / group / "teardown" / "result.json").read_text())["checks"][0]
                  for group in ("aws_only", "lifecycle", "libraries-big-a", "libraries-gpu")}
@@ -575,7 +575,7 @@ def test_checks(record):
 def test_a_false_check_fails_its_test_at_its_end_and_the_test_runs_on_until_then(tmp_path):
     suite = _suite(tmp_path)
     (suite / "test_checks.py").write_text(CHECKS_SUITE)
-    code, out, events = _run(tmp_path, suite, "-k", "checks")
+    code, out, _ = _run(tmp_path, suite, "-k", "checks")
     assert code != 0 and "first claim" in out, out
     result = json.loads((tmp_path / "results" / "checks" / "result.json").read_text())
     assert result["outcome"] == "failed" and "first claim" in result["message"], result

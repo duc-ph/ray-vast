@@ -19,7 +19,7 @@ BUNDLES = 4
 @ray.remote(num_gpus=1, num_cpus=1)
 def on_gpu(index):
     try:
-        smi = subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True, timeout=60).stdout.strip()
+        smi = subprocess.run(["nvidia-smi", "-L"], capture_output=True, text=True, timeout=60, check=False).stdout.strip()
     except (OSError, subprocess.TimeoutExpired) as e:
         smi = f"nvidia-smi failed: {type(e).__name__}"
     result = {"bundle": index, "nvidia_smi": smi, "gpu_ids": ray.get_gpu_ids(), "container_id": os.environ.get("CONTAINER_ID"),

@@ -17,7 +17,7 @@ import botocore.exceptions
 import pytest
 import yaml
 
-from cluster import ADMIN_PROFILE, BIN, aws_leftovers, wait_port
+from cluster import ADMIN_PROFILE, BIN, wait_port
 from liverun import assert_ours, wait_until
 
 REGION = "us-west-2"
@@ -102,7 +102,7 @@ def test_up_creates_the_missing_boundary_policy_and_down_keeps_it(record, new_cl
                        f"aws iam create-policy --policy-name {BOUNDARY} \\\n"
                        f"    --policy-document \"file://$IAM_DIR/{BOUNDARY}.json\" --profile {ADMIN_PROFILE}\n")
             done = subprocess.run(["bash", "-c", command], env={**os.environ, "PATH": f"{BIN}:{os.environ['PATH']}"},
-                                  capture_output=True, text=True, timeout=120)
+                                  capture_output=True, text=True, timeout=120, check=False)
             record.evidence("recreate.txt", f"$ {command}\nexit {done.returncode}\n{done.stdout}{done.stderr}")
             assert done.returncode == 0, done.stderr
 
@@ -240,14 +240,14 @@ def test_every_ray_call_through_the_tunnel_needs_the_token(record, aws_only):
     with aws_only.tunnel() as env:
         bare = {k: v for k, v in env.items() if not k.startswith("RAY_AUTH")}
         done = subprocess.run([str(BIN / "ray"), "job", "submit", "--address", env["RAY_ADDRESS"], "--", "echo", "hi"], env=bare,
-                              capture_output=True, text=True, timeout=300)
+                              capture_output=True, text=True, timeout=300, check=False)
         record.evidence("submit_without_token.txt", done.stdout + done.stderr)
         record.check("ray job submit without RAY_AUTH_* fails", done.returncode != 0, (done.stdout + done.stderr)[-300:])
         script = ("import os, time\nfrom ray.job_submission import JobSubmissionClient\n"
                   "c = JobSubmissionClient(os.environ['RAY_ADDRESS'])\nsid = c.submit_job(entrypoint='echo 12345')\n"
                   "while str(c.get_job_status(sid).value) not in ('SUCCEEDED', 'FAILED', 'STOPPED'): time.sleep(2)\n"
                   "print('STATUS', c.get_job_status(sid).value, c.get_job_logs(sid).strip())\n")
-        done = subprocess.run([str(BIN / "python"), "-c", script], env=env, capture_output=True, text=True, timeout=300)
+        done = subprocess.run([str(BIN / "python"), "-c", script], env=env, capture_output=True, text=True, timeout=300, check=False)
         record.evidence("job_submission_client.txt", done.stdout + done.stderr)
         record.check("JobSubmissionClient with the export line: SUCCEEDED", "STATUS SUCCEEDED" in done.stdout and "12345" in done.stdout,
              done.stdout[-200:])
@@ -308,7 +308,7 @@ def test_head_only_life_cycle(record, aws_only):
     lines = up["stdout"].splitlines()
     record.check("up: first line names the source", lines[0].startswith("installing ray-vast from a wheel built from the source tree"), lines[0])
     for pattern in (r"^head instance i-\w+ starting$", r"^head IP [\d.]+$", rf"^cluster {aws_only.name} is up\. Head IP [\d.]+\.$",
-                    rf"^  dashboard: ray-vast dashboard \S+   \(then open http://127\.0\.0\.1:8265\)$", r"^  shell:     ray-vast attach \S+$"):
+                    r"^  dashboard: ray-vast dashboard \S+   \(then open http://127\.0\.0\.1:8265\)$", r"^  shell:     ray-vast attach \S+$"):
         record.check(f"up output line {pattern}", any(re.match(pattern, line) for line in lines), "")
     state = aws_only.state
     record.evidence("state.json", json.dumps(state, indent=1))

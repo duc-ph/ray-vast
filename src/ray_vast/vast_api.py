@@ -36,7 +36,7 @@ def sweep(vast, instances, cluster, keep=()):
         log.warning("sweep: destroying instance %s with label %s", instance_id, label(cluster))
         try:
             vast.destroy_instance(instance_id)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - one failed destroy must not stop the sweep
             log.error("sweep: destroy of instance %s failed (the next sweep tries again): %s", instance_id,
                       e if isinstance(e, VastError) else type(e).__name__)
     return found

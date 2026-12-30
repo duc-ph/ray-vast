@@ -19,7 +19,7 @@ def test_two_deletes_of_one_instance_at_the_same_time_give_one_destroy_and_one_4
     fake.start()
     try:
         offer = {"id": 500, "machine_id": 900, "dph_total": 0.1}
-        fake.instances[1003] = dict(key="instance-key", offer=offer, name="rvlocal-test-w-1003", block=20000, label="ray-vast:c1")
+        fake.instances[1003] = {"key": "instance-key", "offer": offer, "name": "rvlocal-test-w-1003", "block": 20000, "label": "ray-vast:c1"}
         answers = []
         calls = [threading.Thread(target=lambda key=key: answers.append(fake.handle("DELETE", "/instances/1003/", key, None)[0]))
                  for key in ("instance-key", fake.account_key)]
@@ -52,7 +52,7 @@ def test_the_destroy_log_has_the_last_line_that_the_container_wrote_before_its_d
     fake.start()
     try:
         offer = {"id": 500, "machine_id": 900, "dph_total": 0.1}
-        fake.instances[1003] = dict(key="instance-key", offer=offer, name="rvlocal-test-w-1003", block=20000, label="ray-vast:c1")
+        fake.instances[1003] = {"key": "instance-key", "offer": offer, "name": "rvlocal-test-w-1003", "block": 20000, "label": "ray-vast:c1"}
         assert fake.handle("DELETE", "/instances/1003/", "instance-key", None)[0] == 200
         ((_, who, log),) = fake.destroys
         assert who == "instance" and "destroying this instance: ray start exited with code 1" in log, log

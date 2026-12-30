@@ -8,7 +8,6 @@ import requests
 import responses
 
 import ray_vast
-
 from ray_vast.vast_api import BASE_URL, VastClient, VastError
 
 SECRET = "SECRET123"

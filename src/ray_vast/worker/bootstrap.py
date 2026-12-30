@@ -135,7 +135,7 @@ def call(url, ctx, body=None, method=None, headers=None, timeout=10):
                 outcome.append((response.status, response.read()))
         except urllib.error.HTTPError as e:
             outcome.append((e.code, e.read()))
-        except BaseException as e:
+        except BaseException as e:  # noqa: BLE001 - the caller gets it through `outcome`
             outcome.append(e)
 
     worker = threading.Thread(target=attempt, daemon=True)
@@ -213,7 +213,7 @@ def destroy(state, reason):
         # allows one thread per URL). Accepted: the report is best effort, and the vast DELETE below has its own URL.
         try:
             call(state.report_url, state.report_ctx, body, timeout=DESTROY_REPORT_TIMEOUT_S)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - the report is best effort; the delete must follow
             log(f"destroy report failed ({type(e).__name__})")
     while True:
         try:
@@ -224,7 +224,7 @@ def destroy(state, reason):
             if status in (200, 404):
                 break
             log(f"vast answered HTTP {status} to the delete; retrying")
-        except Exception as e:  # nothing may end this loop but vast's answer; the message could hold a secret
+        except Exception as e:  # noqa: BLE001 - nothing may end this loop but vast's answer; the message could hold a secret
             log(f"vast delete failed ({type(e).__name__}); retrying")
         time.sleep(DESTROY_RETRY_S / state.scale)
     log("vast accepted the delete; waiting for it to stop this container")
@@ -520,7 +520,7 @@ def main():
             time.sleep(1)
     except Stop as e:
         destroy(state, str(e))
-    except Exception:
+    except Exception:  # noqa: BLE001 - any error must end in the destroy of this instance
         destroy(state, f"unexpected error:\n{traceback.format_exc()}")
 
 

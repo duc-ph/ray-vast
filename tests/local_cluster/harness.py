@@ -6,7 +6,6 @@ same time). Container names start with `rvlocal-<pid>-`, so a run sees only its 
 of dead runs (tests/fakes/containers.py). Each scenario has its own network namespace (`box_ip`), so scenarios in
 parallel processes do not share ports.
 """
-import json
 import os
 import shutil
 import socket
@@ -23,9 +22,10 @@ from moto.server import ThreadedMotoServer
 
 from ray_vast import config as ray_vast_config
 from ray_vast import pki
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tests/: a script can import this module without the conftest
-from fakes import containers  # noqa: E402
-from local_cluster.fake_vast_server import FakeVast, make_offers  # noqa: E402
+from fakes import containers
+from local_cluster.fake_vast_server import FakeVast, make_offers
 
 containers.install()  # remove the rvlocal- containers of dead runs now, and this run's at exit and on SIGTERM
 
@@ -39,7 +39,7 @@ HEAD = PREFIX + "head"
 REGION = "us-west-2"
 
 def docker(*args, check=True):
-    result = subprocess.run(["docker", *args], capture_output=True, text=True)
+    result = subprocess.run(["docker", *args], capture_output=True, text=True, check=False)
     if check and result.returncode != 0:
         raise AssertionError(f"docker {args[0]} failed: {result.stdout}{result.stderr}")
     return result
@@ -209,7 +209,7 @@ class Cluster:
     def run_driver(self, script, *args, timeout=600):
         """Run a script from tests/local_cluster inside the head container; return its stdout."""
         result = subprocess.run(["docker", "exec", HEAD, "python", f"/e2e/{script}", *map(str, args)],
-                                capture_output=True, text=True, timeout=timeout)
+                                capture_output=True, text=True, timeout=timeout, check=False)
         assert result.returncode == 0, f"{script} failed:\n{result.stdout[-2000:]}\n{result.stderr[-3000:]}"
         return result.stdout
 

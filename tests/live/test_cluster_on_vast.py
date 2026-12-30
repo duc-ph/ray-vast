@@ -70,7 +70,7 @@ def test_scale_up_over_two_node_types_then_idle_scale_down(record, lifecycle, se
         while not stop.is_set():
             try:
                 rules_seen.append((time.time(), worker_rules(lifecycle)))
-            except Exception:  # noqa: BLE001
+            except Exception:  # noqa: BLE001, S110 - one bad sample must not end the sampling
                 pass
             stop.wait(15)
     threading.Thread(target=sample_rules, daemon=True).start()
@@ -191,7 +191,7 @@ def test_network_battery_and_no_token_on_the_wire(record, lifecycle, session_env
     for n in nodes:
         port = n["agent_ports"].get("metrics_export_port")
         try:
-            body = subprocess.run(["curl", "-s", "-m", "15", f"http://{n['ip']}:{port}/metrics"], capture_output=True, text=True, timeout=30).stdout
+            body = subprocess.run(["curl", "-s", "-m", "15", f"http://{n['ip']}:{port}/metrics"], capture_output=True, text=True, timeout=30, check=False).stdout
         except subprocess.TimeoutExpired:
             body = ""
         series = len({line.split("{")[0].split(" ")[0] for line in body.splitlines() if line.startswith("ray_")})
@@ -227,7 +227,7 @@ def test_signals_to_pid_1_then_sigterm_destroys_the_worker(record, lifecycle, se
     w = lifecycle.window()
     log = lifecycle.job(session_env, ["python", "signals.py", "sigterm", a["node_id"]], record.dir, name="sigterm",
                         working_dir=workdir(JOBS / "signals.py"), timeout=300).log
-    t0 = json.loads(log.splitlines()[[i for i, x in enumerate(log.splitlines()) if '"t0"' in x][0]])["t0"]
+    t0 = json.loads(next(x for x in log.splitlines() if '"t0"' in x))["t0"]
     # t0 is before the driver (on the head) schedules the signal task; the task prints the time of the signal (worker clock).
     sent = next((json.loads(x)["utc"] for x in log.splitlines() if x.startswith('{"sigterm": "sent"')), None)
     record.data("signal_after_t0_s", sent and round(sent - t0, 2))

@@ -3,6 +3,7 @@
 # because SPREAD is best effort and the tasks are short.)
 # PASS: the file text is right in every task, and the tasks ran on >= JOB_MIN_NODES nodes.
 import collections
+from pathlib import Path
 
 import ray
 from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
@@ -12,7 +13,7 @@ from jobcommon import MIN_NODES, error_info, node_info, result, short, start, wa
 ID = "hello"
 start(ID, 600)
 nodes = wait_for_nodes(ID)
-expected = open("data/hello.txt").read()
+expected = Path("data/hello.txt").read_text()
 
 
 @ray.remote(num_cpus=1)

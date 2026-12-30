@@ -8,7 +8,6 @@ import ctypes
 import importlib.util
 import json
 import os
-import shutil
 import signal
 import subprocess
 import sys
@@ -18,7 +17,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fakes.worker_world import BOOTLOADER_PATH, BOOTSTRAP_PATH, FAKE_RAY_DIR, World, die_with_parent  # noqa: E402
+from fakes.worker_world import BOOTLOADER_PATH, BOOTSTRAP_PATH, FAKE_RAY_DIR, World, die_with_parent
 
 spec = importlib.util.spec_from_file_location("rayvast_bootstrap", BOOTSTRAP_PATH)
 bootstrap = importlib.util.module_from_spec(spec)
@@ -57,11 +56,12 @@ class Run:
         )
         env.update(env_overrides)
         env = {k: v for k, v in env.items() if v is not None}  # an override of None removes the variable
-        self.proc = subprocess.Popen(
-            argv or [sys.executable, "-I", "-S", str(BOOTSTRAP_PATH)], env=env,
-            stdout=open(self.stdout_path, "w"), stderr=subprocess.STDOUT, start_new_session=True,
-            preexec_fn=die_with_parent,
-        )
+        with open(self.stdout_path, "w") as out:
+            self.proc = subprocess.Popen(
+                argv or [sys.executable, "-I", "-S", str(BOOTSTRAP_PATH)], env=env,
+                stdout=out, stderr=subprocess.STDOUT, start_new_session=True,
+                preexec_fn=die_with_parent,  # noqa: PLW1509 - only the child can set its parent-death signal
+            )
 
     @property
     def stdout(self):
@@ -132,7 +132,7 @@ def test_bootloader_is_small_posix_sh_and_found_as_package_data():
     text = importlib.resources.files("ray_vast").joinpath("worker/bootloader.sh").read_text()
     assert text == BOOTLOADER_PATH.read_text()
     assert len(text.encode()) < 1536
-    assert subprocess.run(["sh", "-n", str(BOOTLOADER_PATH)]).returncode == 0
+    assert subprocess.run(["sh", "-n", str(BOOTLOADER_PATH)], check=False).returncode == 0
     assert "'" not in text.replace("-c '", "").rstrip().rstrip("'")  # one single-quoted block, so `sh -c` can carry it
 
 
@@ -378,7 +378,7 @@ def test_sigterm_reports_then_destroys_and_the_process_stays_alive(world, tmp_pa
     assert wait_for(lambda: world.head.bodies("B", "/heartbeat"))
     run.proc.send_signal(signal.SIGTERM)
     assert wait_for(lambda: world.vast.destroys)
-    destroy_report = [e for e in world.head.events if e[1] == "B" and e[3] and e[3].get("kind") == "destroy"][0]
+    destroy_report = next(e for e in world.head.events if e[1] == "B" and e[3] and e[3].get("kind") == "destroy")
     assert "SIGTERM" in destroy_report[3]["reason"]
     assert destroy_report[0] < world.vast.destroys[0][0]
     time.sleep(1)
@@ -404,7 +404,7 @@ def test_ray_exit_destroys_with_its_exit_code(world, tmp_path):
 
 @pytest.mark.slow
 def test_heartbeats_stop_then_destroy_after_the_timeout_and_not_before(world, tmp_path):
-    run = world.run(RAYVAST_TIME_SCALE="100")  # the timeout is 300 s / 100 = 3 s
+    world.run(RAYVAST_TIME_SCALE="100")  # the timeout is 300 s / 100 = 3 s
     assert wait_for(lambda: world.head.bodies("B", "/heartbeat"))
     world.head.answer_heartbeats = False
     stopped = time.monotonic()
@@ -485,6 +485,7 @@ def test_a_ca_pem_with_a_second_cert_behind_the_real_one_is_not_trusted(new_worl
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import ed25519
     from cryptography.x509.oid import NameOID
+
     from ray_vast import pki
 
     # The forgery needs a real CA whose base64 ends in padding. An ECDSA signature has a random DER length, so an ECDSA

@@ -83,9 +83,9 @@ class FakeVast:
         self._server.shutdown()
         self._server.server_close()
         names = subprocess.run(["docker", "ps", "-aq", "--filter", f"name=^{self.prefix}w-"], capture_output=True,
-                               text=True)
+                               text=True, check=False)
         if names.stdout.split():
-            subprocess.run(["docker", "rm", "-f", *names.stdout.split()], capture_output=True)
+            subprocess.run(["docker", "rm", "-f", *names.stdout.split()], capture_output=True, check=False)
         self._tmp.cleanup()
 
     def name_of(self, instance_id):
@@ -96,7 +96,7 @@ class FakeVast:
             return sorted(self.instances)
 
     def _status(self, name):
-        state = subprocess.run(["docker", "inspect", "-f", "{{.State.Status}}", name], capture_output=True, text=True)
+        state = subprocess.run(["docker", "inspect", "-f", "{{.State.Status}}", name], capture_output=True, text=True, check=False)
         return {"running": "running", "restarting": "running", "created": "loading"}.get(state.stdout.strip(), "exited")
 
     def _record(self, instance_id):
@@ -142,10 +142,10 @@ class FakeVast:
                     inst["deleting"] = True  # still listed until its container is gone
                 # vast stops the container. dockerd puts the output into the log some time after the container writes
                 # it, and the log is complete only when the container has exited. So stop it first, then read the log.
-                subprocess.run(["docker", "kill", inst["name"]], capture_output=True)
-                subprocess.run(["docker", "wait", inst["name"]], capture_output=True, timeout=60)
-                logs = subprocess.run(["docker", "logs", inst["name"]], capture_output=True, text=True)
-                subprocess.run(["docker", "rm", "-f", inst["name"]], capture_output=True)
+                subprocess.run(["docker", "kill", inst["name"]], capture_output=True, check=False)
+                subprocess.run(["docker", "wait", inst["name"]], capture_output=True, timeout=60, check=False)
+                logs = subprocess.run(["docker", "logs", inst["name"]], capture_output=True, text=True, check=False)
+                subprocess.run(["docker", "rm", "-f", inst["name"]], capture_output=True, check=False)
                 with self.lock:
                     del self.instances[instance_id]
                     self.pool[inst["offer"]["id"]] = inst["offer"]
@@ -182,7 +182,7 @@ class FakeVast:
         run = subprocess.run(
             ["docker", "run", "-d", "--name", name, "--network", self.network, "--env-file", str(env_file),
              *docker_args, body["image"], *args],
-            capture_output=True, text=True,
+            capture_output=True, text=True, check=False,
         )
         env_file.unlink()
         if run.returncode != 0:
@@ -190,7 +190,7 @@ class FakeVast:
                 self.pool[offer_id] = offer
             return 500, {"success": False, "error": run.stderr[-300:]}
         with self.lock:
-            self.instances[instance_id] = dict(key=key, offer=offer, name=name, block=block, label=body["label"])
+            self.instances[instance_id] = {"key": key, "offer": offer, "name": name, "block": block, "label": body["label"]}
             self.rentals.append(instance_id)
             self.rented_at[instance_id] = time.monotonic()
         return 200, {"success": True, "new_contract": instance_id, "instance_api_key": key}

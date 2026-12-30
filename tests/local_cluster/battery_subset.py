@@ -57,7 +57,7 @@ result["worker_to_worker"] = [
 job = subprocess.run(
     ["ray", "job", "submit", "--address", "http://127.0.0.1:8265", "--", "python", "-c",
      "import ray; ray.init(); print(ray.cluster_resources())"],
-    capture_output=True, text=True, timeout=600,
+    capture_output=True, text=True, timeout=600, check=False,
 )
 result["job_succeeded"] = job.returncode == 0 and "succeeded" in (job.stdout + job.stderr).lower()
 result["job_tail"] = (job.stdout + job.stderr)[-300:]

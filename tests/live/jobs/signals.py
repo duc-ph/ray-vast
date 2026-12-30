@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import ray
 from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
@@ -39,7 +40,7 @@ def zombies_of_pid1():
 
 @ray.remote(num_cpus=1)
 def probe():
-    status = dict(line.split(":\t", 1) for line in open("/proc/self/status").read().splitlines() if ":\t" in line)
+    status = dict(line.split(":\t", 1) for line in Path("/proc/self/status").read_text().splitlines() if ":\t" in line)
     cap_bnd = int(status["CapBnd"].strip(), 16)
     modes = {name: oct(os.stat(f"/tmp/rayvast/{name}").st_mode & 0o777) for name in sorted(os.listdir("/tmp/rayvast"))} \
         if os.path.isdir("/tmp/rayvast") else None
@@ -71,8 +72,8 @@ def send_signals(wait_s):
     orphan_parents = {}
     for pid in filter(str.isdigit, os.listdir("/proc")):
         try:
-            if open(f"/proc/{pid}/cmdline", "rb").read() == b"sleep\x003\x00":
-                ppid = open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[1]
+            if Path(f"/proc/{pid}/cmdline").read_bytes() == b"sleep\x003\x00":
+                ppid = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1]
                 orphan_parents[ppid] = orphan_parents.get(ppid, 0) + 1
         except OSError:
             continue

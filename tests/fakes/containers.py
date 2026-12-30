@@ -40,10 +40,10 @@ def sweep():
     if not shutil.which("docker"):
         return
     try:
-        listed = subprocess.run(["docker", "ps", "-a", "--format", "{{.Names}}"], capture_output=True, text=True, timeout=60)
+        listed = subprocess.run(["docker", "ps", "-a", "--format", "{{.Names}}"], capture_output=True, text=True, timeout=60, check=False)
         names = stale(listed.stdout.split())
         if names:
-            subprocess.run(["docker", "rm", "-f", *names], capture_output=True, timeout=120)
+            subprocess.run(["docker", "rm", "-f", *names], capture_output=True, timeout=120, check=False)
     except (OSError, subprocess.SubprocessError):
         pass
 

@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 import traceback
+from pathlib import Path
 
 import ray
 
@@ -44,7 +45,7 @@ def actor_nodes(prefix):
 
 threading.Thread(target=guard, daemon=True).start()
 ray.init(address=os.environ.get("RAY_ADDRESS", "auto"))
-snippet = open("snippet.py").read()
+snippet = Path("snippet.py").read_text()
 print(f"JOB_START {LIB} {T0:.1f}\n--- snippet.py ---\n{snippet}--- end ---", flush=True)
 
 # --- prelude: the names that the snippet uses but does not define ---
@@ -53,6 +54,7 @@ if LIB == "data":
         return batch
 elif LIB == "tune":
     import tempfile
+
     from ray import tune
 
     def trainable(config):
@@ -86,6 +88,7 @@ elif LIB == "train":
     def train_body(loader):
         """The body of the snippet's train_func (its `...`): DDP on the GPUs, 2 epochs, a checkpoint at each epoch."""
         import tempfile
+
         import ray.train
         import ray.train.torch
         loader = ray.train.torch.prepare_data_loader(loader)
@@ -107,11 +110,11 @@ elif LIB == "train":
                 ray.train.report({"epoch": epoch, "loss": loss.item()},
                                  checkpoint=ray.train.Checkpoint.from_directory(d) if rank == 0 else None)
 elif LIB == "rllib_learners":
-    from ray.rllib.algorithms.ppo import PPOConfig  # the learner snippet uses the PPOConfig import of the first snippet
+    from ray.rllib.algorithms.ppo import PPOConfig  # noqa: F401 - the learner snippet uses the import of the first snippet
 
 # --- the snippet ---
 try:
-    exec(compile(snippet, "snippet.py", "exec"), globals())
+    exec(compile(snippet, "snippet.py", "exec"), globals())  # noqa: S102 - it runs the snippet of our own docs
 except Exception as e:
     result("FAIL", {"stage": "snippet", "error_class": type(e).__name__, "error_head": str(e).splitlines()[:12],
                     "traceback_tail": traceback.format_exception(e)[-3:]})

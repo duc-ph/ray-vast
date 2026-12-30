@@ -5,7 +5,6 @@ mounted on PYTHONPATH so `import ray` works and `ray start` is a stand-in. Conta
 """
 import json
 import shutil
-import signal
 import socket
 import subprocess
 import sys
@@ -16,7 +15,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fakes.worker_world import BOOTLOADER_PATH, CONTAINER_PREFIX, FAKE_RAY_DIR, World  # noqa: E402
+from fakes.worker_world import BOOTLOADER_PATH, CONTAINER_PREFIX, FAKE_RAY_DIR, World
 
 pytestmark = [pytest.mark.slow, pytest.mark.skipif(shutil.which("docker") is None, reason="needs Docker")]
 
@@ -27,7 +26,7 @@ W = CONTAINER_PREFIX + "w"  # the name of the worker container in most tests
 
 
 def docker(*args, check=True):
-    result = subprocess.run(["docker", *args], capture_output=True, text=True)
+    result = subprocess.run(["docker", *args], capture_output=True, text=True, check=False)
     if check and result.returncode != 0:
         raise AssertionError(f"docker {args[0]} failed: {result.stdout}{result.stderr}")
     return result
@@ -237,9 +236,9 @@ def test_signal_to_pid_1_from_the_ray_user_reports_then_destroys_and_the_contain
     assert docker("exec", W, "id", "-u").stdout.strip() == "1000"
     docker("exec", W, "kill", f"-{sig}", "1")
     assert wait_for(lambda: world.vast.destroys), logs(W)
-    report = [r for r in destroy_reports(world)][0]
+    report = destroy_reports(world)[0]
     assert f"SIG{sig}" in report["reason"]
-    report_time = [e[0] for e in world.head.events if e[3] and e[3].get("kind") == "destroy"][0]
+    report_time = next(e[0] for e in world.head.events if e[3] and e[3].get("kind") == "destroy")
     assert report_time < world.vast.destroys[0][0]
     assert world.vast.bad_auth == 0 and world.vast.destroys[0][1] == world.instance_id
     time.sleep(2)
@@ -325,7 +324,7 @@ def test_full_stack_real_ray_worker_joins_real_tls_token_head_and_a_task_runs_wi
             "--dashboard-agent-listen-port=19996", "--runtime-env-agent-port=19997", "--ray-client-server-port=19998",
             "--min-worker-port=19900", "--max-worker-port=19949",
         )
-        ray_status = lambda: docker(  # noqa: E731
+        ray_status = lambda: docker(
             "exec", f"{CONTAINER_PREFIX}head", "ray", "status", "--address", f"{ip}:19990", check=False
         ).stdout
         assert wait_for(lambda: "Active:" in ray_status(), timeout=90), logs(f"{CONTAINER_PREFIX}head")
@@ -333,15 +332,15 @@ def test_full_stack_real_ray_worker_joins_real_tls_token_head_and_a_task_runs_wi
             W, world, tmp_path, network="host", fake_ray=False,
             env={"RAYVAST_SKIP_HOST_CHECKS": "1", "RAYVAST_TIME_SCALE": "10"},
         )
-        nodes = lambda: ray_status().count(" node_")  # noqa: E731
+        nodes = lambda: ray_status().count(" node_")
         assert wait_for(lambda: nodes() == 2, timeout=120), logs(W) + ray_status()
         assert wait_for(lambda: world.head.bodies("B", "/report"), timeout=60), logs(W)
         assert world.head.bodies("B", "/report")[0]["ok"] is True
         assert len(world.head.bodies("B", "/heartbeat")) >= 1
         task = (
-            "import os, ray; ray.init(address='%s:19990'); "
+            f"import os, ray; ray.init(address='{ip}:19990'); "
             "f = ray.remote(num_cpus=1)(lambda: (os.environ.get('CONTAINER_API_KEY'), os.getpid())); "
-            "print('TASK', ray.get(f.remote()))" % ip
+            "print('TASK', ray.get(f.remote()))"
         )
         output = docker("exec", f"{CONTAINER_PREFIX}head", "python", "-c", task).stdout
         assert "TASK (None," in output, output

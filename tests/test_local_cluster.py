@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
-from local_cluster.harness import *  # noqa: F401,F403  (the fixtures)
+from local_cluster.harness import *  # the fixtures
 
 pytestmark = pytest.mark.slow
 
@@ -94,7 +94,7 @@ def test_ray_gets_the_declared_cpu_on_a_host_with_a_cpu_quota_of_96_percent(make
 def hold_two_workers_that_passed_the_token_check(cluster):
     hold(cluster, 2)
     for instance_id in cluster.fake.live_ids():
-        cluster.wait_for(lambda: cluster.agents_refuse_without_token(instance_id), 60,
+        cluster.wait_for(lambda instance_id=instance_id: cluster.agents_refuse_without_token(instance_id), 60,
                          f"worker {instance_id} passes the token check")
 
 

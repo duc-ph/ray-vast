@@ -5,9 +5,9 @@ import re
 from pathlib import Path
 
 import yaml
-from ray_vast.config import bootstrap_config, build_offer_query
 
 from cluster import vast
+from ray_vast.config import bootstrap_config, build_offer_query
 
 PKG = Path(__file__).resolve().parents[2]
 
@@ -16,7 +16,7 @@ def doc_queries():
     """Every YAML block with an `offer_query` in node-types.md."""
     text = (PKG / "docs/how-to/node-types.md").read_text()
     found = []
-    for n, block in enumerate(re.findall(r"```yaml\n(.*?)```", text, re.S)):
+    for n, block in enumerate(re.findall(r"```yaml\n(.*?)```", text, re.DOTALL)):
         try:
             data = yaml.safe_load(block)
         except yaml.YAMLError:

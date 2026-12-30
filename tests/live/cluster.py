@@ -17,14 +17,13 @@ from pathlib import Path
 import boto3
 import yaml
 
-from ray_vast import commands
-from ray_vast.config import HEAD_INSTANCE_TYPE
-from ray_vast.vast_api import VastClient, label
-
 import livejob
 import window
 from livepoller import Poller
 from liverun import assert_ours
+from ray_vast import commands
+from ray_vast.config import HEAD_INSTANCE_TYPE
+from ray_vast.vast_api import VastClient, label
 
 BIN = Path(sys.executable).parent
 RAY_VAST = [str(BIN / "ray-vast")]
@@ -117,7 +116,7 @@ class Cluster:
         started = time.time()
         stdin = {"input": input} if input is not None else {"stdin": subprocess.DEVNULL}
         done = subprocess.run([*RAY_VAST, *map(str, args)], env={**self.env, **(env or {})}, capture_output=True, text=True,
-                              timeout=timeout, **stdin)
+                              timeout=timeout, **stdin, check=False)
         if log:
             with open(self.dir / "cli.log", "a") as f:
                 f.write(f"\n=== {time.strftime('%FT%TZ', time.gmtime(started))} ray-vast {' '.join(map(str, args))} "
@@ -167,7 +166,7 @@ class Cluster:
                 f"ubuntu@{self.head_ip}"]
 
     def ssh(self, command, timeout=300, check=True):
-        done = subprocess.run([*self.ssh_args(), command], capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
+        done = subprocess.run([*self.ssh_args(), command], capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL, check=False)
         if check and done.returncode != 0:
             raise RuntimeError(f"ssh {command[:100]}: exit {done.returncode}: {done.stderr[-400:]}")
         return done.stdout
@@ -197,7 +196,7 @@ class Cluster:
         if not self.state:
             return False
         done = subprocess.run([*self.ssh_args(), "sudo docker inspect -f '{{.State.Running}}' ray-vast-head"], capture_output=True,
-                              text=True, timeout=120, stdin=subprocess.DEVNULL)
+                              text=True, timeout=120, stdin=subprocess.DEVNULL, check=False)
         return done.returncode == 0 and done.stdout.strip() == "true"
 
     # --- the head adapter of the observation window (window.py) ------------------------------------------------------
@@ -279,7 +278,7 @@ class Cluster:
             try:
                 with urllib.request.urlopen(url, timeout=30) as response:
                     return response.read().decode(errors="replace")
-            except Exception:
+            except Exception:  # noqa: BLE001 - the log is not ready yet: try again
                 time.sleep(2)
         return ""
 
@@ -338,7 +337,7 @@ class ReleaseCluster:
 
     def shell(self, script, timeout=1800):
         done = subprocess.run(["bash", "-c", f"cd {self.work} && {script}"], env=self.env, capture_output=True, text=True,
-                              timeout=timeout)
+                              timeout=timeout, check=False)
         with open(self.dir / "cli.log", "a") as f:
             f.write(f"\n=== {time.strftime('%FT%TZ', time.gmtime())} {script} (exit {done.returncode})\n{done.stdout}{done.stderr}")
         return done
