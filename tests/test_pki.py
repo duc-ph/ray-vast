@@ -52,15 +52,16 @@ def test_head_cert_verifies_against_ca_and_has_both_sans(ca, tmp_path):
     assert sans(head_cert) == {HEAD_IP, "127.0.0.1"}
 
 
-def test_node_cert_passes_the_strict_x509_checks(ca, tmp_path):
+@pytest.mark.parametrize("ip, instance_id", [(HEAD_IP, None), (NODE_IP, 42)], ids=["head", "node"])
+def test_certs_pass_the_strict_x509_checks(ca, tmp_path, ip, instance_id):
     """Python 3.13 and later turn these checks on in `ssl.create_default_context()`, which the worker uses."""
     ca_cert, ca_key = ca
-    node_cert, _ = pki.make_leaf(ca_cert, ca_key, NODE_IP, now=T0)
+    cert, _ = pki.make_leaf(ca_cert, ca_key, ip, now=T0, instance_id=instance_id)
     (tmp_path / "ca.pem").write_bytes(ca_cert)
-    (tmp_path / "node.pem").write_bytes(node_cert)
+    (tmp_path / "cert.pem").write_bytes(cert)
     result = subprocess.run(
         ["openssl", "verify", "-x509_strict", "-CAfile", str(tmp_path / "ca.pem"),
-         "-attime", str(int(T0.timestamp()) + 86400), str(tmp_path / "node.pem")],
+         "-attime", str(int(T0.timestamp()) + 86400), str(tmp_path / "cert.pem")],
         capture_output=True, text=True,
     )
     assert result.returncode == 0, result.stderr

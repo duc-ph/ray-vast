@@ -89,23 +89,26 @@ def new_world(tmp_path):
     # The (fake) ray child of a killed bootstrap goes to PID 1. In some containers PID 1 never reaps it, and the dead
     # child then keeps its process group, which the session check reports as a leak. So this process adopts it.
     linux = sys.platform.startswith("linux")
+    set_child_subreaper = 36  # PR_SET_CHILD_SUBREAPER
     if linux:
-        ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER = 36
-    for w in worlds:
-        for r in w.runs:
-            try:
-                os.killpg(r.proc.pid, signal.SIGKILL)  # the bootstrap and its (fake) ray child
-            except ProcessLookupError:
-                pass
-            r.proc.wait()
-            try:
-                while True:
-                    os.waitpid(-r.proc.pid, 0)  # the rest of the process group
-            except ChildProcessError:
-                pass
-        w.stop()
-    if linux:
-        ctypes.CDLL(None).prctl(36, 0, 0, 0, 0)
+        ctypes.CDLL(None).prctl(set_child_subreaper, 1, 0, 0, 0)
+    try:
+        for w in worlds:
+            for r in w.runs:
+                try:
+                    os.killpg(r.proc.pid, signal.SIGKILL)  # the bootstrap and its (fake) ray child
+                except ProcessLookupError:
+                    pass
+                r.proc.wait()
+                try:
+                    while True:
+                        os.waitpid(-r.proc.pid, 0)  # the rest of the process group
+                except ChildProcessError:
+                    pass
+            w.stop()
+    finally:
+        if linux:
+            ctypes.CDLL(None).prctl(set_child_subreaper, 0, 0, 0, 0)
 
 
 @pytest.fixture
@@ -505,8 +508,9 @@ def test_a_ca_pem_with_a_second_cert_behind_the_real_one_is_not_trusted(new_worl
     world.head.served_ca = forged
     world.head.tls_dir = rogue_dir  # the head cert is signed by the rogue CA only
     world.start()
-    world.run()
+    run = world.run()
     assert wait_for(lambda: world.vast.destroys)
+    assert "does not hold exactly one certificate" in run.stdout
     assert world.head.bodies("A", "/enroll") == []
 
 

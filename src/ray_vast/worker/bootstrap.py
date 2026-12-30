@@ -275,7 +275,7 @@ def main():
                 destroy(state, "no CA cert from the head before the enrollment deadline")
             time.sleep(CA_RETRY_S / state.scale)
         # Only a PEM with exactly one cert is accepted, and only the re-encoded DER of that cert is used afterwards:
-        # base64 decoding in `PEM_cert_to_DER_cert` stops at the first padding, so extra certs would be hashed unseen.
+        # some Python versions stop decoding at the first base64 padding, so extra certs would not be hashed.
         ca_text = ca_pem.decode()
         if ca_text.count("BEGIN CERTIFICATE") != 1:
             destroy(state, "the head's /ca.pem does not hold exactly one certificate")
