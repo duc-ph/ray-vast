@@ -1004,6 +1004,8 @@ def test_up_with_metrics_starts_prometheus_and_grafana_on_localhost_with_limits(
     assert any(w.startswith("--storage.tsdb.retention.size=") for w in prometheus)
     [job] = yaml.safe_load(ssh.stdin_of("/prometheus.yml"))["scrape_configs"]
     assert {"body_size_limit", "sample_limit", "label_limit"} <= set(job) and job["follow_redirects"] is False
+    # With the default (5 min), the charts of a new worker start minutes late.
+    assert job["file_sd_configs"][0]["refresh_interval"] == "15s"
     # The two containers see the files of Ray and the Prometheus config, read-only, and no secret.
     assert grafana_volumes == [f"{WORK}/tmp-ray:/tmp/ray:ro"] and prometheus_env == {}
     assert prometheus_volumes == [f"{WORK}/tmp-ray:/tmp/ray:ro", f"{WORK}/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
