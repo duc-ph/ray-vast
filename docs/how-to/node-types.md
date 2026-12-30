@@ -55,15 +55,15 @@ One Docker image runs on the head and on every worker. You set it in `provider.i
 
 | Image | Use |
 |---|---|
-| `rayproject/ray:2.59.0-py311-gpu` | GPU workers. About 18 GB. |
-| `rayproject/ray:2.59.0-py311-cpu` | CPU only. Smaller and faster to pull. |
+| `rayproject/ray:2.61.0-py311-gpu` | GPU workers. About 18 GB. |
+| `rayproject/ray:2.61.0-py311-cpu` | CPU only. Smaller and faster to pull. |
 
 ### Your own image
 
 Build your image from a Ray image, and add your packages:
 
 ```dockerfile
-FROM rayproject/ray:2.59.0-py311-gpu
+FROM rayproject/ray:2.61.0-py311-gpu
 RUN pip install --no-cache-dir torch transformers
 ```
 
@@ -71,7 +71,7 @@ Push it to a registry, for example Docker Hub or AWS ECR. Set `provider.image` t
 
 An image with another base must have:
 
-- Ray 2.59, the only tested version;
+- Ray 2.61, the only tested version;
 - `sh`;
 - for the head: `python`, `pip` and `ray` on `$PATH`;
 - for the workers: a Python that can `import ray`, as `python3` or `python` on `$PATH`, `/home/ray/anaconda3/bin/python`, `/opt/conda/bin/python`, `/usr/local/bin/python3` or `/usr/bin/python3`;

@@ -69,7 +69,7 @@ def worktree(args, _):
         raise Stop(f"the branch {args.branch} exists")
     if path.exists():
         raise Stop(f"{path} exists")
-    run("git", "worktree", "add", "--no-track", "-b", args.branch, path, "origin/main")
+    run("git", "worktree", "add", "--no-track", "-b", args.branch, path, args.base)
     try:
         run("uv", "venv", path / ".venv", cwd=path)
         run("uv", "pip", "install", "--python", path / ".venv", "-e", ".[test]", cwd=path)
@@ -347,8 +347,12 @@ def preflight(cluster, min_credit):
                                   stderr=subprocess.STDOUT, text=True, check=False)
         return done.returncode == 0, done.stdout.strip().splitlines()[-1] if done.returncode == 0 else done.stdout
 
+    def tests():
+        other = other_pytest()
+        return other is None, other or "no other pytest runs"
+
     failed = []
-    for name, probe in (("AWS leftovers", leftovers), ("vast instances", instances), ("vast credit", credit),
+    for name, probe in (("other tests", tests), ("AWS leftovers", leftovers), ("vast instances", instances), ("vast credit", credit),
                         ("vCPU quota us-west-2", quota), ("package", package)):
         try:
             ok, detail = probe()
@@ -378,7 +382,7 @@ def live(args, pytest_args):
     stops = []
     for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(s, lambda number, _frame: stops.append(signal.Signals(number).name))
-    run_ = subprocess.Popen([sys.executable, "-m", "pytest", "-m", "live", "-n", "5", "--results-dir", str(results), *target, *pytest_args],
+    run_ = subprocess.Popen([sys.executable, "-m", "pytest", "-m", "live", "-v", "-n", "5", "--results-dir", str(results), *target, *pytest_args],
                             cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace",
                             start_new_session=True)  # a Ctrl-C of the terminal reaches only this process
     # Through `say`: a closed pipe (`dev live | tee log`, then Ctrl-C) must not reach pytest, because its teardowns must run.
@@ -404,7 +408,8 @@ def live(args, pytest_args):
         raise Stop(f"{f'stopped ({stops[0]}); ' if stopped else ''}pytest exit code {run_.returncode}, summary exit code {summary}")
 
 
-def slow(_args, _):
+def other_pytest():
+    """The first pytest that runs in a checkout of this repository, or None."""
     trees = [Path(line[9:]) for line in out("git", "worktree", "list", "--porcelain").splitlines() if line.startswith("worktree ")]
     trees.append(main_checkout())
     for proc in Path("/proc").glob("[0-9]*"):
@@ -413,27 +418,34 @@ def slow(_args, _):
         except OSError:  # it ended, or it is of another user
             continue
         if any(Path(w).name in ("pytest", "py.test") for w in words[:3]) and any(t == cwd or t in cwd.parents for t in trees):
-            raise Stop(f"another pytest runs in {cwd} (pid {proc.name}): the runs take each other's ports")
+            return f"another pytest runs in {cwd} (pid {proc.name})"
+    return None
+
+
+def slow(_args, pytest_args):
+    if other := other_pytest():
+        raise Stop(f"{other}: the runs take each other's ports")
     os.chdir(ROOT)
-    os.execv(sys.executable, [sys.executable, "-m", "pytest", "-m", "slow", "-n", "4"])
+    os.execv(sys.executable, [sys.executable, "-m", "pytest", "-m", "slow", "-n", "4", *pytest_args])
 
 
 COMMANDS = [  # (function, help, takes pytest args, arguments)
-    (worktree, "make a branch from origin/main, with its own worktree and .venv", False, [
-        ("branch", {}), ("--dir", {"help": "the worktree directory (default: .worktrees/<branch> next to the main checkout)"})]),
+    (worktree, "make a branch, with its own worktree and .venv", False, [
+        ("branch", {}), ("--base", {"default": "origin/main", "help": "the branch or commit to start from (default: origin/main)"}),
+        ("--dir", {"help": "the worktree directory (default: .worktrees/<branch> next to the main checkout)"})]),
     (check, "ruff, lint-text, the docs build and the fast tests [pytest args]", True, []),
     (lint_text, "find text that must not be in the public repository", False, []),
     (ship, "rebase, push, open the pull request, wait for its checks, merge, clean up", False, [
         ("--title", {}), ("--body-file", {}), ("--no-merge", {"action": "store_true", "help": "stop after the checks"})]),
     (vast_run, "run a bash or Python script on a rented vast machine, then destroy the rental (costs money)", False, [
         ("script", {}), ("--machine", {"type": int}), ("--query", {"help": "a vast offer query (JSON)"}),
-        ("--image", {"default": "rayproject/ray:2.59.0-py311-cpu"}), ("--disk", {"type": int, "default": 20, "help": "GB"}),
+        ("--image", {"default": "rayproject/ray:2.61.0-py311-cpu"}), ("--disk", {"type": int, "default": 20, "help": "GB"}),
         ("--timeout", {"type": float, "default": 30, "help": "minutes, with the image pull"}),
         ("--max-price", {"type": float, "help": "$/h"})]),
     (live, "a free preflight, then the live tests (costs money) [pytest args]", True, [
         ("--results-dir", {}), ("--min-credit", {"type": float, "default": 3, "help": "$"}),
         ("--force", {"action": "store_true", "help": "run after a failed preflight"})]),
-    (slow, "the slow tests, alone on this machine", False, []),
+    (slow, "the slow tests, alone on this machine [pytest args]", True, []),
 ]
 
 

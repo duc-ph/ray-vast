@@ -1,6 +1,6 @@
 """A cluster with a private image: `provider.image_login_env` names the variable with the registry login. The head logs in to
 the registry for its image build, and vast pulls the image for one worker. The test is skipped unless you set both:
-- RAYVAST_LIVE_PRIVATE_IMAGE: a private image with Ray 2.59, for example a copy of `rayproject/ray:2.59.0-py311-cpu`;
+- RAYVAST_LIVE_PRIVATE_IMAGE: a private image with Ray 2.61, for example a copy of `rayproject/ray:2.61.0-py311-cpu`;
 - RAYVAST_LIVE_IMAGE_LOGIN: its login, `-u <user> -p <token> <registry>`, with a read-only token. The token must stay valid
   for the whole test.
 The login and its token join the secret scan of the records. The test compares them in memory only.

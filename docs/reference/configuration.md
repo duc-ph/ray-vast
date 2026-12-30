@@ -38,7 +38,7 @@ With `metrics: true`, Prometheus and Grafana run in two more containers on the h
 - The charts appear about a minute after `up` ends.
 - Prometheus keeps the data for at most 3 days, and about 2 GB. `down` deletes the data.
 - The two containers use up to 1 GB of memory each. Their images use about 2.4 GB of disk.
-- The metrics travel without encryption, and Grafana has no login. Read [The metrics are not encrypted](../security.md#the-metrics-are-not-encrypted).
+- Anyone on the internet can read the metrics ports of the workers. The metrics travel without encryption, and Grafana has no login. Read [The metrics are not encrypted](../security.md#the-metrics-are-not-encrypted).
 
 ## `available_node_types`: the head
 

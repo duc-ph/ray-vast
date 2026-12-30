@@ -31,7 +31,7 @@ def admin(service, region=REGION):
 def small_config(suffix):
     """A CPU-image cluster that no worker type can rent for (for the scenarios that need only AWS)."""
     return {"cluster_name": f"rvtest-{suffix}-{secrets.token_hex(2)}",
-            "provider": {"image": "rayproject/ray:2.59.0-py311-cpu", "max_dollars_per_hour": 0.001},
+            "provider": {"image": "rayproject/ray:2.61.0-py311-cpu", "max_dollars_per_hour": 0.001},
             "head_node_type": "head",
             "available_node_types": {"head": {"resources": {"CPU": 0}, "node_config": {"region": REGION}},
                                      "w": {"resources": {"CPU": 4, "GPU": 1}, "min_workers": 0, "max_workers": 1,

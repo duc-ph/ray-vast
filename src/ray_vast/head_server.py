@@ -115,11 +115,11 @@ class HeadServer:
     candidate or worker only through it, and makes no vast or AWS call of its own. Call it without `state.lock`."""
 
     def __init__(self, state, end, ca_cert_pem, ca_key_pem, head_cert_path, head_key_path, token, shim_bytes,
-                 bootstrap_bytes, head_ip, port_a, port_b, cluster, clock=time.time):
+                 bootstrap_bytes, head_ip, port_a, port_b, cluster, metrics, clock=time.time):
         self.state, self.end, self.clock = state, end, clock
         self.ca_cert_pem, self.ca_key_pem, self.token = ca_cert_pem, ca_key_pem, token
         self.shim_bytes, self.bootstrap_bytes = shim_bytes, bootstrap_bytes
-        self.head_ip, self.cluster = head_ip, cluster
+        self.head_ip, self.cluster, self.metrics = head_ip, cluster, metrics
         self.bootstrap_sha256 = hashlib.sha256(bootstrap_bytes).hexdigest()
         self.port_a, self.port_b = port_a, port_b
         self._head_cert_path, self._head_key_path = head_cert_path, head_key_path
@@ -267,6 +267,7 @@ class HeadServer:
             "shim_b64": base64.b64encode(self.shim_bytes).decode(),
             "gcs_address": f"{self.head_ip}:6379",
             "num_cpus": cand.cpus,  # `ray start --num-cpus`
+            "metrics": self.metrics,  # Prometheus on the head reads the metrics port of the worker
         }
 
     def report_before_enrollment(self, body, source_ip):

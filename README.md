@@ -35,10 +35,10 @@ The vast host has root access to the worker container. Read the [security model]
 ## Install
 
 ```
-pip install ray-vast "ray[default]==2.59.*"
+pip install ray-vast "ray[default]==2.61.*"
 ```
 
-Keep the Ray pin. Ray on your laptop must match Ray in the cluster image, and ray-vast is tested only with Ray 2.59.
+Keep the Ray pin. Ray on your laptop must match Ray in the cluster image, and ray-vast is tested only with Ray 2.61.
 Then follow [Getting started](https://duc-ph.github.io/ray-vast/getting-started/).
 
 ## Documentation

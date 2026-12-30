@@ -1,4 +1,4 @@
-"""The Python blocks of the library pages (docs/libraries/*.md): each compiles, and their imports work in the Ray 2.59
+"""The Python blocks of the library pages (docs/libraries/*.md): each compiles, and their imports work in the Ray 2.61
 image. The core snippet runs on a local single node. The live library tests run the snippets on a real cluster."""
 import re
 import shutil
@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
-RAY_IMAGE = "rayproject/ray:2.59.0-py311-cpu"
+RAY_IMAGE = "rayproject/ray:2.61.0-py311-cpu"
 
 
 def blocks():

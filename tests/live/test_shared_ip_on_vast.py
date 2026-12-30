@@ -64,7 +64,7 @@ def base_config():
     return {
         "cluster_name": f"rvtest-sip-{secrets.token_hex(2)}",
         "idle_timeout_minutes": 1,
-        "provider": {"image": "rayproject/ray:2.59.0-py311-cpu", "max_dollars_per_hour": 2.0, "candidate_factor": 2},
+        "provider": {"image": "rayproject/ray:2.61.0-py311-cpu", "max_dollars_per_hour": 2.0, "candidate_factor": 2},
         "head_node_type": "head",
         "available_node_types": {
             "head": {"resources": {"CPU": 0}, "node_config": {"region": REGION}},

@@ -179,7 +179,7 @@ class Cluster:
 
     def set_shape(self, shape, query=None):
         """Write the shape (and the offer query fields, `shaped_config`) into the head's YAML (atomic: a new file, then
-        mv). The autoscaler reads the file again in each loop (Ray 2.59: autoscaler/v2/autoscaler.py calls
+        mv). The autoscaler reads the file again in each loop (Ray: autoscaler/v2/autoscaler.py calls
         `FileConfigReader.refresh_cached_autoscaling_config()` before each reconcile), so it acts on its next loop."""
         config = yaml.safe_load(self.ssh(f"cat {self.head_yaml}"))
         text = yaml.safe_dump(shaped_config(config, shape, query), sort_keys=False)
@@ -342,7 +342,7 @@ class ReleaseCluster:
 
     def up(self):
         self.started, self.last_down = time.time(), None
-        done = self.shell('python3 -m venv .venv && source .venv/bin/activate && pip install -q ray-vast "ray[default]==2.59.*" && '
+        done = self.shell('python3 -m venv .venv && source .venv/bin/activate && pip install -q ray-vast "ray[default]==2.61.*" && '
                           'ray-vast --help >/dev/null && python -c "import ray_vast; print(ray_vast.__version__)"')
         if done.returncode != 0 or not done.stdout.strip().endswith(self.version):
             raise RuntimeError(f"the install of ray-vast {self.version} from PyPI failed: {(done.stderr or done.stdout)[-500:]}")

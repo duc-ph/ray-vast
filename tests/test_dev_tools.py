@@ -179,6 +179,21 @@ def test_live_does_not_start_after_a_failed_preflight(dev, monkeypatch):
     assert started == []
 
 
+def test_the_slow_and_live_runs_see_a_pytest_of_another_worktree(dev, tmp_path):
+    """Failure: two runs at the same time take each other's ports, and a paid run fails."""
+    (tmp_path / "wt" / "pytest").write_text("print('ready', flush=True)\nimport time\ntime.sleep(60)\n")
+    dev.ROOT = tmp_path / "main"
+    assert dev.other_pytest() is None
+    other = subprocess.Popen([sys.executable, "pytest"], cwd=tmp_path / "wt", stdout=subprocess.PIPE)
+    try:
+        other.stdout.readline()
+        assert f"(pid {other.pid})" in dev.other_pytest()
+        assert dev.main(["slow"]) == 1
+    finally:
+        other.kill()
+        other.communicate()
+
+
 # --- vast-run --------------------------------------------------------------------------------------------------------
 
 class FakeVast(http.server.BaseHTTPRequestHandler):

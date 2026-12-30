@@ -131,7 +131,7 @@ def test_each_worker_has_the_documented_limits_and_no_secret_in_its_environment(
     record.check("node_facts job SUCCEEDED on 4 workers", len(nodes) == 4, len(nodes))
     for n in nodes:
         cid = n["container_id"]
-        record.check(f"{cid}: uid 1000, Ray 2.59.0", n["uid"] == 1000 and n["ray_version"] == "2.59.0", (n["uid"], n["ray_version"]))
+        record.check(f"{cid}: uid 1000, Ray 2.61.0", n["uid"] == 1000 and n["ray_version"] == "2.61.0", (n["uid"], n["ray_version"]))
         record.check(f"{cid}: no CONTAINER_API_KEY or RAYVAST_JOIN_TOKEN in os.environ",
              not n["CONTAINER_API_KEY_in_environ"] and not n["RAYVAST_JOIN_TOKEN_in_environ"], "")
         record.check(f"{cid}: PID 1 is the bootstrap (GPU image ENTRYPOINT kept)", n["pid1_is_bootstrap"], "")
@@ -187,17 +187,12 @@ def test_network_battery_and_no_token_on_the_wire(record, lifecycle, session_env
     record.check("battery ran (actor RTT, pip, 50 MB both ways, worker to worker)", battery.status == "SUCCEEDED" and all(
         f"step{i}" in " ".join(data) for i in (1, 2, 3, 4)), battery.status)
     record.check("no token bytes on the head's public interface", hits.strip().splitlines()[0] == "0" if hits.strip() else False, hits[:80])
-    metrics = []
-    for n in nodes:
-        port = n["agent_ports"].get("metrics_export_port")
-        try:
-            body = subprocess.run(["curl", "-s", "-m", "15", f"http://{n['ip']}:{port}/metrics"], capture_output=True, text=True, timeout=30, check=False).stdout
-        except subprocess.TimeoutExpired:
-            body = ""
-        series = len({line.split("{")[0].split(" ")[0] for line in body.splitlines() if line.startswith("ray_")})
-        metrics.append(series)
-    record.data("metrics_ray_series", metrics)
-    record.check("the metrics port answers without auth (ray_ series)", all(m > 50 for m in metrics), metrics)
+    statuses = []
+    for n in nodes:  # `provider.metrics` is off: Ray's metrics port needs the token
+        url = f"http://{n['ip']}:{n['agent_ports'].get('metrics_export_port')}/metrics"
+        statuses.append(subprocess.run(["curl", "-s", "-m", "15", "-o", "/dev/null", "-w", "%{http_code}", url], capture_output=True, text=True,
+                                       timeout=30, check=False).stdout)
+    record.check("the metrics port answers 401 without the token", set(statuses) == {"401"}, statuses)
 
 
 def test_monitor_log_has_the_lines_that_the_troubleshooting_guide_names(record, lifecycle, hold):

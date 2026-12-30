@@ -4,7 +4,7 @@ This tutorial starts a small GPU cluster, runs one job on it, and removes it.
 
 ## Prerequisites
 
-- Python 3.10 or later
+- Python 3.11 or later
 - `ssh` and `scp`
 - An AWS account
 - A vast.ai account with credit
@@ -14,7 +14,7 @@ This tutorial starts a small GPU cluster, runs one job on it, and removes it.
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-pip install ray-vast "ray[default]==2.59.*"
+pip install ray-vast "ray[default]==2.61.*"
 ```
 
 Keep the Ray pin. Ray on your laptop must match Ray in the cluster image.
@@ -69,7 +69,7 @@ the head image will install ray-vast==<version> from PyPI
 head instance <instance id> starting
 head IP <head ip>
 waiting for the head to boot
-pulling rayproject/ray:2.59.0-py311-gpu and building the head image (a large image can take many minutes; the limit is 30 minutes)
+pulling rayproject/ray:2.61.0-py311-gpu and building the head image (a large image can take many minutes; the limit is 30 minutes)
 starting Ray on the head
 cluster gpu-24gb is up. Head IP <head ip>.
   dashboard: ray-vast dashboard cluster.yaml   (then open http://127.0.0.1:8265)

@@ -7,7 +7,7 @@ Work on a Linux box with Docker, git, [uv](https://docs.astral.sh/uv/) and the [
 A command exits with 0 only when all of its work is done. `scripts/dev <command> --help` shows the options.
 
 ```
-scripts/dev worktree my-change    # a branch from origin/main, its own worktree and its own .venv
+scripts/dev worktree my-change    # a branch from origin/main (or from --base), its own worktree and its own .venv
 ```
 
 Without a worktree, run `uv venv` and `uv pip install -e '.[test]'` in your clone. `scripts/dev` uses the `.venv` directory.
@@ -28,7 +28,7 @@ scripts/dev ship --title "..." --body-file body.md
 
 GitHub Actions (`.github/workflows/tests.yml`) runs `ruff`, `docs`, `text` and these tests on each pull request:
 
-- The fast tests on Python 3.10 to 3.13 with the newest Ray, and on Python 3.11 with Ray 2.59.
+- The fast tests on Python 3.10 to 3.13 with the newest Ray for that Python version, and on Python 3.11 with Ray 2.59.
 - The slow worker tests (`tests/test_worker_bootstrap.py`).
 
 The checks use no secrets. They do not run the other slow tests or the live tests.
@@ -49,7 +49,7 @@ The checks use no secrets. They do not run the other slow tests or the live test
 
 ### Rules for slow tests
 
-- `scripts/dev slow` does not start while another pytest of this repository runs. The runs take each other's ports.
+- `scripts/dev slow` and `scripts/dev live` do not start while another pytest of this repository runs. The runs take each other's ports.
 - A test that runs longer than 300 s fails (`pytest-timeout`). A test that needs more time sets its own `@pytest.mark.timeout`.
 - Start each process in a new session. Kill the whole process group in a finalizer. A session check fails the run if a process or a container is left.
 - Container names start with `<family>-<pid>-`. Put a new family into `FAMILIES` in `tests/fakes/containers.py`. Each run removes its own containers and those of dead runs, never those of a live run.
@@ -68,7 +68,8 @@ scripts/dev live tests/live/test_cluster_on_aws.py      # AWS only, no vast rent
 scripts/dev live --keep-cluster tests/live/<file>       # to debug: the next run uses the same clusters
 ```
 
-- First, a free preflight looks for old resources, the vast credit, the EC2 quota and a package that builds. A failed check stops the command.
+- First, a free preflight looks for another pytest, old resources, the vast credit, the EC2 quota and a package that builds. A failed check stops the command.
+- The run prints one line when a test starts, and one line with its result when it ends.
 - Stop a run with Ctrl-C one time, and wait. The clusters end first. Do not stop a parallel `pytest -m live` run directly: pytest-xdist kills its processes before the clusters end.
 - The run also stops when the vast credit is below `--min-credit`. `--force` does not lift this limit.
 - Each test writes its record to `test-results/<UTC date>/<test name>/`. `--results-dir` changes the root.

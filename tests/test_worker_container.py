@@ -18,7 +18,7 @@ from fakes.worker_world import BOOTLOADER_PATH, CONTAINER_PREFIX, FAKE_RAY_DIR, 
 
 pytestmark = [pytest.mark.slow, pytest.mark.skipif(shutil.which("docker") is None, reason="needs Docker")]
 
-RAY_IMAGE = "rayproject/ray:2.59.0-py311-cpu"
+RAY_IMAGE = "rayproject/ray:2.61.0-py311-cpu"
 BOOTLOADER = BOOTLOADER_PATH.read_text()
 FAST = {"RAYVAST_TIME_SCALE": "30"}
 W = CONTAINER_PREFIX + "w"  # the name of the worker container in most tests
@@ -182,7 +182,7 @@ def test_the_image_info_line_of_up_survives_an_entrypoint_banner(nvidia_like_ima
                     "python", "-c", IMAGE_INFO).stdout
     assert "== CUDA ==" in stdout
     [line] = [x for x in stdout.splitlines() if x.startswith("RAYVAST_IMAGE_INFO ")]
-    assert line == "RAYVAST_IMAGE_INFO 2.59.0 /rvsrc/ray_vast/shim/librayvast_shim.so"
+    assert line == "RAYVAST_IMAGE_INFO 2.61.0 /rvsrc/ray_vast/shim/librayvast_shim.so"
 
 
 def test_a_signal_to_pid_1_from_the_ray_user_reports_then_destroys_and_the_container_stays_up_without_a_secret(bridge_world, tmp_path):

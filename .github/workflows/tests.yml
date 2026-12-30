@@ -24,7 +24,7 @@ jobs:
         ray: ["ray[default]"]  # the newest version that pip finds
         include:
           - python-version: "3.11"
-            ray: "ray[default]==2.59.*"  # the version in TESTED_RAY_VERSIONS (src/ray_vast/commands.py)
+            ray: "ray[default]==2.59.*"  # the oldest version that pyproject.toml allows
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7

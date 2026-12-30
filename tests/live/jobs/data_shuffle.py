@@ -1,31 +1,20 @@
-# Ray Data shuffles with the settings of docs/libraries/data.md at the worker's N (processes at once).
+# Ray Data shuffles with the defaults.
 #   shuffle: random_shuffle and groupby().count() of about 3 GB.
 #   gpu:     GPU batch inference with a callable class, then groupby("node").count(). Needs torch.
-# The data.md settings: max_hash_shuffle_aggregators = N // 4, execution_options.resource_limits cpu = N // 4, read
-# concurrency = N // 4, map TaskPoolStrategy(size=N // 4) (an actor pool for the callable class), override_num_blocks = N // 2.
-# Without them, both workloads failed with `Failed to startup worker after retrying 5 times` on a worker with CPU above N.
-# Prints `JOB_RESULT <id> PASS|FAIL <json>` (jobcommon). Usage: python data_tuned.py shuffle|gpu   Env: JOB_N (default 10).
+# Prints `JOB_RESULT <id> PASS|FAIL <json>` (jobcommon). Usage: python data_shuffle.py shuffle|gpu
 import os
 import sys
 import time
 
 import numpy as np
 import ray
-from ray.data import DataContext, ExecutionResources, TaskPoolStrategy
 
 from jobcommon import GPU, MIN_NODES, SMALL, error_info, job_task_nodes, result, short, start, wait_for_nodes
 
 MODE = sys.argv[1]
-ID = {"shuffle": "data_tuned.shuffle", "gpu": "data_tuned.gpu"}[MODE]
-N = int(os.environ.get("JOB_N", "10"))
+ID = {"shuffle": "data_shuffle.shuffle", "gpu": "data_shuffle.gpu"}[MODE]
 start(ID, 2400)
 nodes = wait_for_nodes(ID, gpus_per_node=GPU if MODE == "gpu" else 0)
-ctx = DataContext.get_current()
-ctx.max_hash_shuffle_aggregators = max(1, N // 4)
-ctx.execution_options.resource_limits = ExecutionResources(cpu=max(1, N // 4))
-settings = {"N": N, "max_hash_shuffle_aggregators": max(1, N // 4), "resource_limits_cpu": max(1, N // 4),
-            "read_concurrency": max(1, N // 4), "override_num_blocks": max(1, N // 2)}
-print(f"JOB_SETTINGS {settings}", flush=True)
 
 if MODE == "shuffle":
     store_gb = min(v["object_store_gb"] for v in nodes.values())
@@ -38,9 +27,8 @@ if MODE == "shuffle":
         return batch
 
     try:
-        ds = ray.data.range_tensor(rows, shape=(256, 1024), override_num_blocks=settings["override_num_blocks"],
-                                   concurrency=settings["read_concurrency"])
-        ds = ds.map_batches(add_key, compute=TaskPoolStrategy(size=max(1, N // 4)))
+        ds = ray.data.range_tensor(rows, shape=(256, 1024))
+        ds = ds.map_batches(add_key)
         t = time.time()
         shuffled_rows = ds.random_shuffle().materialize().count()
         t_shuffle = time.time() - t
@@ -48,9 +36,9 @@ if MODE == "shuffle":
         groups = ds.groupby("key").count().take_all()
         t_group = time.time() - t
     except Exception as e:
-        result(ID, "FAIL", dict(error_info(e), settings=settings))
+        result(ID, "FAIL", error_info(e))
     counts = {int(g["key"]): int(g["count()"]) for g in groups}
-    data = {"settings": settings, "rows": rows, "dataset_gb": round(rows * ROW_BYTES / 1e9, 2), "shuffled_rows": shuffled_rows,
+    data = {"rows": rows, "dataset_gb": round(rows * ROW_BYTES / 1e9, 2), "shuffled_rows": shuffled_rows,
             "shuffle_s": round(t_shuffle, 1), "groupby_s": round(t_group, 1), "groups": len(counts),
             "group_total": sum(counts.values()), "task_nodes": job_task_nodes()}
     result(ID, "PASS" if shuffled_rows == rows and data["group_total"] == rows and len(counts) == min(16, rows) else "FAIL", data)
@@ -76,8 +64,7 @@ class Scorer:
 
 
 try:
-    ds = ray.data.range_tensor(ROWS, shape=(256,), override_num_blocks=settings["override_num_blocks"],
-                               concurrency=settings["read_concurrency"])
+    ds = ray.data.range_tensor(ROWS, shape=(256,))
     t = time.time()
     out = ds.map_batches(Scorer, concurrency=MIN_NODES, num_gpus=GPU, batch_size=4096).select_columns(["node", "device"]).materialize()
     seconds = time.time() - t
@@ -85,8 +72,8 @@ try:
     per_node = out.groupby("node").count().take_all()
     devices = sorted(out.unique("device"))
 except Exception as e:
-    result(ID, "FAIL", dict(error_info(e), settings=settings))
-data = {"settings": settings, "rows": ROWS, "scored": scored, "seconds": round(seconds, 1), "rows_per_s": round(ROWS / seconds),
+    result(ID, "FAIL", error_info(e))
+data = {"rows": ROWS, "scored": scored, "seconds": round(seconds, 1), "rows_per_s": round(ROWS / seconds),
         "rows_per_node": {short(r["node"]): r["count()"] for r in per_node}, "devices": devices}
 ok = scored == ROWS and len(per_node) >= MIN_NODES and devices == (["cuda"] if GPU else ["cpu"])
 result(ID, "PASS" if ok else "FAIL", data)

@@ -174,6 +174,7 @@ def test_enrolls_and_starts_ray_with_the_right_flags_and_env(world, tmp_path):
     assert env["RAY_num_grpc_internal_threads"] == "4" and env["RAY_worker_maximum_startup_concurrency"] == "8"
     assert "CONTAINER_API_KEY" not in env and "RAYVAST_JOIN_TOKEN" not in env
     assert world.api_key not in env.values() and world.join_token not in env.values()
+    assert "RAY_AUTH_SKIP_METRICS" not in env  # the metrics port is open to the internet: it needs the token
 
     assert oct(os.stat(run.dir).st_mode & 0o777) == "0o700"
     for name in ("ca.pem", "node.pem", "node.key", "token", "librayvast_shim.so"):
@@ -285,11 +286,13 @@ def open(file, *args, _open=open, **kwargs):
 def test_a_pids_limit_gives_fewer_worker_ports_and_the_heartbeat_reports_the_limit(world, tmp_path, layout):
     # cgroup v2 can also write a `max.imposed` line; only the `max` line counts the refusals.
     cgroup = cgroup_dir(tmp_path, layout, "1280\n", events="max.imposed 5\nmax 17\n")
+    world.head.metrics = True  # provider.metrics
     run = world.run(RAYVAST_CGROUP_DIR=str(cgroup), FAKE_RAY_LISTEN_WORKER_PORTS="3")  # 1 on IPv6, 2 on IPv4
     assert wait_for(lambda: len(world.head.bodies("B", "/heartbeat")) >= 2), run.stdout
     p = world.port_base
     assert "--worker-port-list=" + ",".join(str(p + i) for i in range(6, 6 + 14)) in run.ray["argv"]
     assert run.ray["env"]["RAY_num_workers_soft_limit"] == "2"
+    assert run.ray["env"]["RAY_AUTH_SKIP_METRICS"] == "1"  # Prometheus sends no token to the metrics port
     assert world.head.bodies("A", "/enroll")[0]["cpu_quota"] == 2.0  # cpu.max (v2) or cpu.cfs_quota_us (v1)
     beat = world.head.bodies("B", "/heartbeat")[-1]
     assert beat == {"instance_id": 424242, "pids_current": 1203, "pids_max": 1280, "pids_refused": 17,

@@ -21,7 +21,7 @@ def test_prometheus_and_grafana_show_the_metrics_of_a_worker(record, new_cluster
     cluster = new_cluster({
         "cluster_name": f"rvtest-met-{secrets.token_hex(2)}",
         "idle_timeout_minutes": 1,
-        "provider": {"image": "rayproject/ray:2.59.0-py311-cpu", "max_dollars_per_hour": 1.0, "metrics": True},
+        "provider": {"image": "rayproject/ray:2.61.0-py311-cpu", "max_dollars_per_hour": 1.0, "metrics": True},
         "head_node_type": "head",
         "available_node_types": {
             "head": {"resources": {"CPU": 0}, "node_config": {"region": "us-west-2"}},
