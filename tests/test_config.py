@@ -443,3 +443,18 @@ def test_bootstrap_rejects_an_image_login_env_that_is_no_variable_name_and_does_
     with pytest.raises(ValueError, match="provider.image_login_env must be the name of an environment variable") as e:
         bootstrap_config(config)
     assert "hush" not in str(e.value).lower()
+
+
+def test_bootstrap_has_metrics_off_by_default_and_keeps_true():
+    assert bootstrap_config(make())[0]["provider"]["metrics"] is False
+    config = make()
+    config["provider"]["metrics"] = True
+    assert bootstrap_config(config)[0]["provider"]["metrics"] is True
+
+
+@pytest.mark.parametrize("value", ["yes", 1, None, {}])
+def test_bootstrap_rejects_metrics_that_is_no_boolean(value):
+    config = make()
+    config["provider"]["metrics"] = value
+    with pytest.raises(ValueError, match="provider.metrics must be true or false, got"):
+        bootstrap_config(config)

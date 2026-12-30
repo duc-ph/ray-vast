@@ -6,6 +6,7 @@ import json
 import os
 import select
 import shlex
+import shutil
 import subprocess
 import sys
 import threading
@@ -456,7 +457,9 @@ def test_down_after_up_failed_at_each_aws_step_leaves_nothing(aws, cluster_yaml,
 
 
 @pytest.mark.slow  # one full up and down per SSH call (5 s)
-def test_down_after_up_failed_at_each_ssh_step_leaves_nothing(aws, cluster_yaml, wheel, tmp_path):
+@pytest.mark.parametrize("metrics", [False, True])
+def test_down_after_up_failed_at_each_ssh_step_leaves_nothing(aws, cluster_yaml, wheel, tmp_path, metrics):
+    cluster_yaml.write_text(yaml.safe_dump({**CLUSTER_YAML, "provider": {**CLUSTER_YAML["provider"], "metrics": metrics}}))
     ssh_calls = len(run_up(aws, cluster_yaml, wheel, tmp_path).calls)
     commands.down(CLUSTER, REGION, aws, FakeVast(), tmp_path / "state", sleep=lambda s: None, out=lambda m: None)
     assert ssh_calls >= 10
@@ -467,7 +470,7 @@ def test_down_after_up_failed_at_each_ssh_step_leaves_nothing(aws, cluster_yaml,
                 self.calls.append((kind, ip, what, stdin))
                 if len(self.calls) - 1 >= self.fail_at:
                     raise commands.SshError("injected")
-        with pytest.raises(commands.SshError):
+        with pytest.raises(commands.CliError):
             run_up(aws, cluster_yaml, wheel, tmp_path, ssh=Always(fail_at=fail_at))
         vast = FakeVast([{"id": 9, "label": f"ray-vast:{CLUSTER}"}])
         assert commands.down(CLUSTER, REGION, aws, vast, tmp_path / "state", sleep=lambda s: None, out=lambda m: None) == []
@@ -1365,3 +1368,134 @@ def test_up_without_image_login_env_makes_no_login_and_no_login_file(aws, cluste
     monkeypatch.setenv("DOCKER_LOGIN", IMAGE_LOGIN)
     ssh = run_up(aws, cluster_yaml, wheel, tmp_path)
     assert not any(" login " in c[2] or "image_login" in c[2] for c in ssh.calls)
+
+
+# --- provider.metrics: Prometheus and Grafana on the head -----------------------------------------------------------------
+
+@pytest.fixture
+def metrics_yaml(tmp_path):
+    """A cluster YAML with metrics on."""
+    path = tmp_path / "cluster.yaml"
+    path.write_text(yaml.safe_dump({**CLUSTER_YAML, "provider": {**CLUSTER_YAML["provider"], "metrics": True}}))
+    return path
+
+
+def test_up_with_metrics_announces_and_pulls_both_images_before_the_head_image_build(aws, metrics_yaml, wheel, tmp_path):
+    ssh = TimelineSsh()
+    run_up(aws, metrics_yaml, wheel, tmp_path, ssh=ssh, out=ssh.timeline.append)
+    [pull] = [i for i, entry in enumerate(ssh.timeline) if "docker pull" in entry]
+    assert ssh.timeline[pull - 1] == "pulling Prometheus and Grafana"
+    assert ssh.timeline[pull] == "sudo docker pull -q prom/prometheus:v3.17.0 && sudo docker pull -q grafana/grafana:13.4.1"
+    assert ssh.timeouts[ssh.timeline[pull]] == 1800
+    assert pull < next(i for i, entry in enumerate(ssh.timeline) if entry.startswith("sudo docker build"))
+
+
+def test_main_up_with_a_failed_metrics_pull_stops_with_the_reason_and_the_down_hint(aws, home, fake_ssh, metrics_yaml, wheel, capsys):
+    class NoPull(FakeSsh):
+        def run(self, ip, command, stdin=None, timeout=900):
+            if "docker pull" in command:
+                raise commands.SshError("toomanyrequests: rate limit")
+            return super().run(ip, command, stdin, timeout)
+    fake_ssh.fake = NoPull()
+    assert main_up(metrics_yaml, wheel) == 1
+    err = capsys.readouterr().err
+    assert "Prometheus" in err and "toomanyrequests: rate limit" in err
+    assert f"Run `ray-vast down {metrics_yaml}` to remove what was created." in err
+    assert not any("docker build" in c[2] or "docker run" in c[2] for c in fake_ssh.fake.calls)
+
+
+WORK = f"/home/ubuntu/ray-vast-{CLUSTER}"
+
+
+def docker_run(ssh, name):
+    """The `docker run -d` command of the container `name`: its words, and its `-e` and `-v` values."""
+    [command] = [c[2] for c in ssh.calls if f"docker run -d --name {name} " in c[2]]
+    words = shlex.split(command)
+    values = lambda option: [v for flag, v in itertools.pairwise(words) if flag == option]
+    return words, dict(v.split("=", 1) for v in values("-e")), values("-v")
+
+
+def test_up_with_metrics_shares_tmp_ray_of_the_head_and_tells_ray_where_the_two_servers_are(aws, metrics_yaml, wheel, tmp_path):
+    ssh = run_up(aws, metrics_yaml, wheel, tmp_path)
+    _, env, volumes = docker_run(ssh, "ray-vast-head")
+    assert volumes == [f"{WORK}:{WORK}", f"{WORK}/tmp-ray:/tmp/ray"]
+    assert env["RAY_PROMETHEUS_HOST"] == "http://127.0.0.1:9090"
+    assert env["RAY_GRAFANA_HOST"] == env["RAY_GRAFANA_IFRAME_HOST"] == "http://127.0.0.1:3000"
+    # The user of the image can have another uid than the user of the head host, so the directory is open like /tmp.
+    commands_run = [c[2] for c in ssh.calls]
+    [make] = [i for i, c in enumerate(commands_run) if c == f"mkdir -m 1777 {WORK}/tmp-ray"]
+    assert make < next(i for i, c in enumerate(commands_run) if "docker run -d --name ray-vast-head" in c)
+
+
+def test_up_with_metrics_starts_prometheus_and_grafana_on_localhost_after_ray_answers(aws, metrics_yaml, wheel, tmp_path):
+    ssh = run_up(aws, metrics_yaml, wheel, tmp_path)
+    prometheus, prometheus_env, prometheus_volumes = docker_run(ssh, "ray-vast-prometheus")
+    grafana, grafana_env, grafana_volumes = docker_run(ssh, "ray-vast-grafana")
+    for words in (prometheus, grafana):
+        # On the host network only the listen address keeps a server private: the security groups let worker IPs reach all TCP ports.
+        assert "--network host --restart unless-stopped" in " ".join(words)
+        # A hostile worker can send endless new series: without a limit, Prometheus takes the memory of the Ray head.
+        assert "--memory 1g --memory-swap 1g" in " ".join(words)
+    assert {"--web.listen-address=127.0.0.1:9090", "--storage.tsdb.retention.time=3d", "--storage.tsdb.retention.size=2GB"} <= set(prometheus)
+    assert grafana_env["GF_SERVER_HTTP_ADDR"] == "127.0.0.1"
+    # A website that points its own name to 127.0.0.1 (DNS rebinding) must not read the metrics through the tunnel.
+    assert grafana_env["GF_SERVER_DOMAIN"] == "127.0.0.1" and grafana_env["GF_SERVER_ENFORCE_DOMAIN"] == "true"
+    assert grafana_env["GF_AUTH_DISABLE_LOGIN_FORM"] == "true" and grafana_env["GF_AUTH_BASIC_ENABLED"] == "false"
+    # Grafana downloads the newest version of about 10 plugins at each start by default: code that the pinned image does not pin.
+    assert grafana_env["GF_PLUGINS_PREINSTALL_DISABLED"] == "true"
+    # The two containers see the files of Ray and the Prometheus config, read-only, and no secret.
+    assert grafana_volumes == [f"{WORK}/tmp-ray:/tmp/ray:ro"]
+    assert prometheus_volumes == [f"{WORK}/tmp-ray:/tmp/ray:ro", f"{WORK}/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    assert prometheus_env == {}
+
+    commands_run = [c[2] for c in ssh.calls]
+    ray_answers = next(i for i, c in enumerate(commands_run) if c.endswith("ray status"))
+    config = next(i for i, c in enumerate(commands_run) if c == f"cat > {WORK}/prometheus.yml")
+    [job] = yaml.safe_load(ssh.calls[config][3])["scrape_configs"]
+    assert {"body_size_limit", "sample_limit", "label_limit"} <= set(job) and job["follow_redirects"] is False
+    servers = [i for i, c in enumerate(commands_run) if "docker run -d --name ray-vast-prometheus" in c or "docker run -d --name ray-vast-grafana" in c]
+    assert ray_answers < config < min(servers)
+
+
+def test_main_dashboard_with_metrics_also_forwards_the_grafana_port(running_cluster, metrics_yaml, monkeypatch):
+    called = []
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "tok-abc\n", ""))
+    monkeypatch.setattr(subprocess, "call", lambda argv: called.append(argv) or 0)
+    assert cli.main(["dashboard", str(metrics_yaml)]) == 0
+    [tunnel] = called
+    assert tunnel[-6:] == ["-N", "-L", "8265:127.0.0.1:8265", "-L", "3000:127.0.0.1:3000", f"ubuntu@{running_cluster}"]
+
+
+def test_up_without_metrics_starts_only_the_head_container_and_does_not_share_tmp_ray(aws, cluster_yaml, wheel, tmp_path):
+    messages = []
+    ssh = run_up(aws, cluster_yaml, wheel, tmp_path, out=messages.append)
+    _, env, volumes = docker_run(ssh, "ray-vast-head")
+    assert volumes == [f"{WORK}:{WORK}"] and not any("PROMETHEUS" in k or "GRAFANA" in k for k in env)
+    everything = "\n".join(messages + [c[2] for c in ssh.calls]).lower()
+    assert not any(word in everything for word in ("prometheus", "grafana", "tmp-ray", "charts")) and everything.count("docker run -d") == 1
+
+
+@pytest.mark.slow  # runs promtool in the Prometheus image
+@pytest.mark.skipif(shutil.which("docker") is None, reason="needs Docker")
+def test_prometheus_accepts_the_config_and_scrapes_the_head_on_localhost_and_a_worker_on_its_public_ip(aws, metrics_yaml, wheel, tmp_path):
+    ssh = run_up(aws, metrics_yaml, wheel, tmp_path)
+    head_ip = json.loads((tmp_path / "state" / f"{CLUSTER}.json").read_text())["head_ip"]
+    [config] = [c[3] for c in ssh.calls if c[2].endswith("/prometheus.yml") and c[2].startswith("cat >")]
+    # A worker IP that differs from the head IP only where the regex has dots: an unescaped dot would match it.
+    worker = head_ip.replace(".", "1") + ":40002"
+    (tmp_path / "prometheus.yml").write_text(config)
+    (tmp_path / "targets.json").write_text(json.dumps([
+        {"labels": {"job": "ray"}, "targets": [f"{head_ip}:6382", f"{head_ip}:44217", f"{head_ip}:44227", worker]}]))
+
+    def promtool(*args):
+        return subprocess.run(["docker", "run", "--rm", "--network", "none", "--entrypoint", "promtool",
+                               "-v", f"{tmp_path}/prometheus.yml:/etc/prometheus/prometheus.yml:ro",
+                               "-v", f"{tmp_path}/targets.json:/tmp/ray/prom_metrics_service_discovery.json:ro",
+                               commands.PROMETHEUS_IMAGE, "check", *args], capture_output=True, text=True, timeout=280, check=False)
+    checked = promtool("config", "/etc/prometheus/prometheus.yml")
+    assert checked.returncode == 0, checked.stdout + checked.stderr
+    found = promtool("service-discovery", "--timeout=5s", "/etc/prometheus/prometheus.yml", "ray")
+    assert found.returncode == 0, found.stderr
+    scraped = {t["labels"]["__address__"]: t["labels"]["instance"] for t in json.loads(found.stdout)}
+    assert scraped == {"127.0.0.1:6382": f"{head_ip}:6382", "127.0.0.1:44217": f"{head_ip}:44217", "127.0.0.1:44227": f"{head_ip}:44227",
+                       worker: worker}

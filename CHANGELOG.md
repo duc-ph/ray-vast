@@ -4,6 +4,7 @@
 
 - Docs: the job examples use the directory `job`. The old examples used `--working-dir .`, which sends your `.env` with your AWS and vast keys to the vast hosts. If you ran them, replace the keys.
 - `provider.image` can be a private image. Set `provider.image_login_env` to the name of the variable that holds the registry login.
+- `provider.metrics: true` starts Prometheus and Grafana on the head, so the Ray dashboard shows its time-series charts. It is off by default.
 - Workers with Python 3.13 can connect to the head. The cluster certificates now pass the strict checks of Python 3.13. An existing cluster keeps its old certificates. To get new certificates, run `ray-vast down` and then `ray-vast up`.
 - `ray-vast dashboard` prints the command that shows the token for the browser.
 - `ray-vast up` prints a line before each long step: the boot of the head, the pull and build of the head image, and the start of Ray. The first line says that the head image installs ray-vast.

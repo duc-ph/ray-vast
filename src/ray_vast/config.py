@@ -24,6 +24,7 @@ RAY_EMPTY_FIELDS = (
 )
 PROVIDER_DEFAULTS = {
     "candidate_factor": 2,
+    "metrics": False,
 }
 HEAD_INSTANCE_TYPE = "t3.large"
 PORT_A, PORT_B = 7443, 7444  # head server ports: download and enrollment (TLS); heartbeat and reports (mTLS)
@@ -105,6 +106,8 @@ def bootstrap_config(config):
                              "the login, not the login itself (its value is not shown)")
     for field, default in PROVIDER_DEFAULTS.items():
         provider.setdefault(field, default)
+    if not isinstance(provider["metrics"], bool):
+        raise ValueError(f"provider.metrics must be true or false, got {provider['metrics']!r}")  # noqa: TRY004 - every config error is a ValueError
     provider.update(
         type="external",
         module="ray_vast.provider.VastNodeProvider",
