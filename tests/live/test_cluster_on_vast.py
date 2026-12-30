@@ -293,6 +293,7 @@ def test_head_loss_makes_every_instance_destroy_itself_then_down_without_a_vast_
         record.check(f"worker {iid} destroys itself within 360 s", gone_at.get(iid, 10**6) <= 360, gone_at.get(iid))
     for iid in at_stop["others"]:
         record.check(f"candidate {iid} is gone within 30 min (10 min after its pull)", gone_at.get(iid, 10**6) <= 30 * 60, gone_at.get(iid))
-    done = lifecycle.down(env={"VAST_API_KEY": ""})  # the group teardown checks AWS and vast after it (liverun.end_cluster)
+    done = lifecycle.down(env={"VAST_API_KEY": ""})  # exit 1, so the group teardown runs `down` again, with the key (liverun.end_cluster)
     record.evidence("down_without_vast_key.txt", done.stdout + done.stderr)
-    record.check("down without a vast key: the warning, exit 0", done.returncode == 0 and "warning: no vast key" in done.stdout, done.stdout[-300:])
+    record.check("down without a vast key: the warning, exit 1", done.returncode == 1 and "warning: no vast key" in done.stdout
+                 and "left: vast instances (not checked)" in done.stdout, done.stdout[-300:])

@@ -28,7 +28,7 @@ Every command takes the path of the cluster YAML. The YAML needs `cluster_name` 
 | Code | Meaning |
 |---|---|
 | 0 | Success. |
-| 1 | An error. For `down`: something is left. |
+| 1 | An error. For `down`: something is left, or `down` could not check vast or AWS. |
 | 2 | A bad command line, for example an unknown option. |
 
 `attach` and `dashboard` return the exit code of `ssh`.
@@ -38,6 +38,7 @@ Every command takes the path of the cluster YAML. The YAML needs `cluster_name` 
 - A user error prints one line on stderr: `ray-vast <command>: <message>`. The exit code is 1.
 - User errors include a missing YAML file, bad YAML syntax, a bad YAML field value, an unknown `AWS_PROFILE` and missing AWS credentials. The message names the file, the field or the profile.
 - An AWS error adds more lines: a hint about missing permissions, and for `up`, the `ray-vast down` command.
+- `down` prints an AWS error on stderr after the result.
 - An unexpected error (a bug) prints a Python traceback. The last line of the traceback has the message.
 
 ## `ray-vast up`
@@ -115,17 +116,18 @@ ray-vast down cluster.yaml
 
 `down` does these steps:
 
-1. It terminates the EC2 head first. So the autoscaler cannot rent new workers.
-2. It destroys every vast instance with the label `ray-vast:<cluster_name>`. It lists again until none is left.
-3. It deletes the 5 security groups, the key pair, the instance profile and the role.
+1. It terminates the EC2 head.
+2. It destroys every vast instance with the label `ray-vast:<cluster_name>`. It lists again until none is left, at most 60 times.
+3. It waits until the head is terminated. Then it deletes the 5 security groups, the key pair, the instance profile and the role.
 4. It deletes the state files in `~/.ray-vast/`, with the private SSH key.
-5. It prints what is left.
+5. It does step 2 again, because the head can rent an instance while it shuts down.
+6. It prints what is left.
 
 Output:
 
 ```text
 terminating head <instance id>
-destroyed 2 vast instance(s)
+asked vast to destroy 2 instance(s)
 deleted security group <group id>
 ...
 deleted key pair ray-vast-<cluster_name>
@@ -139,7 +141,11 @@ Rules:
 - `down` needs no SSH key.
 - `down` finds everything by tag, name and label. It works after a failed `up`, when the head is gone, and when the state file is missing.
 - If something is left, `down` lists it and exits with code 1. Run `down` again.
-- Without a vast key, `down` cleans AWS, warns that the vast instances were not swept, and exits with code 0. Read [Clean up after a failure](../how-to/clean-up.md).
+- If the vast API fails, `down` still cleans AWS. If the last check of vast fails too, `down` prints `left: vast instances (not checked)`.
+- If vast instances are left or not checked, `down` prints `vast cleanup failed` with the reason. Check the vast key, and run `down` again.
+- If the AWS cleanup fails after the head was told to terminate, `down` still destroys the vast instances. It prints `left: AWS resources (not checked)` and `AWS cleanup failed`, and keeps the state files. Run `down` again.
+- If `down` cannot terminate the head, it says that nothing was cleaned up, and stops with the AWS error. It does not destroy the vast instances, because the head would rent new ones.
+- Without a vast key, `down` cleans AWS, warns that the vast instances were not swept, and exits with code 1. Read [Clean up after a failure](../how-to/clean-up.md).
 
 ## `ray-vast attach`
 

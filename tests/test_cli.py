@@ -1,4 +1,5 @@
 import copy
+import http.server
 import importlib.metadata
 import itertools
 import json
@@ -7,6 +8,7 @@ import select
 import shlex
 import subprocess
 import sys
+import threading
 import urllib.parse
 from pathlib import Path
 
@@ -19,7 +21,7 @@ from botocore.awsrequest import AWSResponse
 from moto import mock_aws
 
 from ray_vast import cli, commands
-from ray_vast.vast_api import VastError
+from ray_vast.vast_api import VastClient, VastError
 
 CLUSTER = "rvtest-ab12"
 REGION = "us-west-2"
@@ -374,7 +376,7 @@ def test_down_without_a_vast_key_still_cleans_aws_and_warns(aws, cluster_yaml, w
     run_up(aws, cluster_yaml, wheel, tmp_path)
     messages = []
     left = commands.down(CLUSTER, REGION, aws, None, tmp_path / "state", sleep=lambda s: None, out=messages.append)
-    assert left == [] and what_is_left(aws, FakeVast()) == []
+    assert left == ["vast instances (not checked)"] and what_is_left(aws, FakeVast()) == []
     warning = [m for m in messages if "vast" in m and "not swept" in m]
     assert warning and "vastai" in warning[0] and f"ray-vast:{CLUSTER}" in warning[0]
 
@@ -707,11 +709,11 @@ def test_main_attach_and_dashboard_without_a_running_head_exit_1(aws, home, clus
     assert f"no running head for cluster {CLUSTER}" in capsys.readouterr().err
 
 
-def test_main_down_without_a_vast_key_cleans_aws_warns_and_exits_0(running_cluster, aws, home, cluster_yaml, monkeypatch, capsys):
+def test_main_down_without_a_vast_key_cleans_aws_warns_and_exits_1(running_cluster, aws, home, cluster_yaml, monkeypatch, capsys):
     monkeypatch.delenv("VAST_API_KEY")
-    assert cli.main(["down", str(cluster_yaml)]) == 0  # needs no SSH key either
+    assert cli.main(["down", str(cluster_yaml)]) == 1  # needs no SSH key either
     out = capsys.readouterr().out
-    assert "not swept" in out and "left: nothing" in out
+    assert "not swept" in out and out.endswith("left: vast instances (not checked)\n")
     assert what_is_left(aws, FakeVast()) == []
 
 
@@ -857,6 +859,101 @@ def test_down_sweeps_again_until_vast_lists_no_instance_of_the_cluster(aws, tmp_
     assert left == [] and [i["id"] for i in vast.instances] == [3] and len(sleeps) == 2
 
 
+def test_down_destroys_an_instance_that_the_head_rented_while_it_shut_down(aws, cluster_yaml, wheel, tmp_path, monkeypatch):
+    run_up(aws, cluster_yaml, wheel, tmp_path)
+    vast = FakeVast()
+    monkeypatch.setattr(botocore.waiter.Waiter, "wait",
+                        lambda self, **kwargs: vast.instances.append({"id": 9, "label": f"ray-vast:{CLUSTER}"}))
+    left = commands.down(CLUSTER, REGION, aws, vast, tmp_path / "state", sleep=lambda s: None, out=lambda m: None)
+    assert left == [] and vast.instances == []
+
+
+def test_down_with_a_refused_destroy_claims_no_success_and_waits_once(aws, cluster_yaml, wheel, tmp_path):
+    """vast lists the instance, but refuses to destroy it (a key without the permission)."""
+    run_up(aws, cluster_yaml, wheel, tmp_path)
+
+    class RefusingVast(FakeVast):
+        def destroy_instance(self, instance_id):
+            raise VastError(f"DELETE /instances/{instance_id}/: HTTP 403: no permission", status=403)
+
+    messages, sleeps = [], []
+    vast = RefusingVast([{"id": 1, "label": f"ray-vast:{CLUSTER}"}])
+    left = commands.down(CLUSTER, REGION, aws, vast, tmp_path / "state", sleep=sleeps.append, out=messages.append)
+    assert left == ["vast instance 1"] and what_is_left(aws, FakeVast()) == []
+    assert not [m for m in messages if m.startswith("destroyed")]
+    assert messages[-1].startswith("vast cleanup failed") and "run `ray-vast down` again" in messages[-1]
+    assert sleeps == [5] * 61  # the sweep before the head is terminated uses the 5 minutes; the sweep after it tries once
+
+
+def waiter_fails(monkeypatch):
+    def wait(self, **kwargs):
+        raise botocore.exceptions.WaiterError("InstanceTerminated", "Max attempts exceeded", {})
+    monkeypatch.setattr(botocore.waiter.Waiter, "wait", wait)
+
+
+@pytest.mark.parametrize("failure, error", [
+    ("wait for the head", "ray-vast down: AWS error: Waiter InstanceTerminated failed: Max attempts exceeded"),
+    ("no connection", 'ray-vast down: AWS error: Could not connect to the endpoint URL: "https://iam.example"'),
+    ("delete the role", "ray-vast down: AWS error Throttling: slow down"),
+    ("check at the end", "ray-vast down: AWS error Throttling: slow down")])
+def test_main_down_with_an_aws_error_still_finishes_vast_then_reports_both(running_cluster, aws, home, cluster_yaml, monkeypatch, capsys,
+                                                                           failure, error):
+    class LateVast(FakeVast):
+        lists = 0
+
+        def list_instances(self):
+            self.lists += 1
+            if self.lists == 2:  # the head rented it after the first sweep
+                self.instances.append({"id": 9, "label": f"ray-vast:{CLUSTER}"})
+            return super().list_instances()
+
+    vast = LateVast()
+    monkeypatch.setattr(commands, "VastClient", lambda key: vast)
+    deleted_groups = []
+    aws.events.register("before-call.ec2.DeleteSecurityGroup", lambda **kwargs: deleted_groups.append(1))
+    if failure == "wait for the head":
+        waiter_fails(monkeypatch)
+    elif failure == "no connection":
+        def no_connection(**kwargs):
+            raise botocore.exceptions.EndpointConnectionError(endpoint_url="https://iam.example")
+        aws.events.register("before-call.iam.DeleteRole", no_connection)
+    else:
+        operation = {"delete the role": "iam.DeleteRole", "check at the end": "iam.GetRole"}[failure]
+        aws.events.register(f"before-call.{operation}", aws_error("Throttling", operation, "slow down"))
+    assert cli.main(["down", str(cluster_yaml)]) == 1
+    captured = capsys.readouterr()
+    out = captured.out.splitlines()
+    assert vast.lists > 2 and vast.instances == []
+    assert out[-2] == "left: AWS resources (not checked)"
+    assert out[-1].startswith("AWS cleanup failed") and "run `ray-vast down` again" in out[-1]
+    assert captured.err.strip().splitlines()[-1] == error and "Traceback" not in captured.err
+    assert len(deleted_groups) == (0 if failure == "wait for the head" else 5)
+    assert (home / ".ray-vast" / f"{CLUSTER}.json").exists()  # the state files stay for the next `down`
+
+
+def test_main_down_reports_a_vast_problem_and_an_aws_error_together(running_cluster, aws, home, cluster_yaml, monkeypatch, capsys):
+    monkeypatch.setattr(commands, "VastClient", lambda key: FailingVast())
+    waiter_fails(monkeypatch)
+    assert cli.main(["down", str(cluster_yaml)]) == 1
+    captured = capsys.readouterr()
+    left, vast_line, aws_line = captured.out.splitlines()[-3:]
+    assert left == "left: vast instances (not checked), AWS resources (not checked)"
+    assert vast_line.startswith("vast cleanup failed (HTTP 401)") and aws_line.startswith("AWS cleanup failed")
+    assert "Max attempts exceeded" in captured.err
+
+
+def test_down_does_not_sweep_vast_when_the_head_could_not_be_told_to_terminate(aws, cluster_yaml, wheel, tmp_path):
+    """The head is alive and would rent again."""
+    run_up(aws, cluster_yaml, wheel, tmp_path)
+    aws.events.register("before-call.ec2.TerminateInstances", aws_error("UnauthorizedOperation", "TerminateInstances"))
+    vast = FakeVast([{"id": 1, "label": f"ray-vast:{CLUSTER}"}])
+    messages = []
+    with pytest.raises(botocore.exceptions.ClientError, match="UnauthorizedOperation"):
+        commands.down(CLUSTER, REGION, aws, vast, tmp_path / "state", sleep=lambda s: None, out=messages.append)
+    assert [i["id"] for i in vast.instances] == [1]
+    assert len(messages) == 1 and "the head and vast instances can still run and cost money" in messages[0]
+
+
 def test_down_goes_on_after_a_failed_destroy_and_tries_again(aws, tmp_path, caplog):
     class FlakyVast(FakeVast):
         failed = False
@@ -871,6 +968,64 @@ def test_down_goes_on_after_a_failed_destroy_and_tries_again(aws, tmp_path, capl
     left = commands.down(CLUSTER, REGION, aws, vast, tmp_path / "state", sleep=lambda s: None, out=lambda m: None)
     assert left == [] and vast.instances == []
     assert "HTTP 500: busy" in caplog.text
+
+
+@pytest.fixture
+def vast_server():
+    """`vast_server(body)` starts a local HTTP server that answers each GET with 200 and `body`; returns its URL."""
+    servers = []
+
+    def start(body):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body.encode())
+
+            def log_message(self, *args):
+                pass
+        servers.append(http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler))
+        threading.Thread(target=servers[-1].serve_forever, daemon=True).start()
+        return f"http://127.0.0.1:{servers[-1].server_port}"
+    yield start
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+class FailingVast(FakeVast):
+    def list_instances(self):
+        raise VastError("GET /instances/: HTTP 401: the body of the answer", status=401)
+
+
+def test_main_down_with_a_failing_vast_api_cleans_aws_says_so_and_exits_1_then_a_second_down_finishes(
+        running_cluster, aws, home, cluster_yaml, monkeypatch, capsys):
+    monkeypatch.setattr(commands, "VastClient", lambda key: FailingVast())
+    assert cli.main(["down", str(cluster_yaml)]) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert what_is_left(aws, FakeVast()) == []
+    assert out[-2] == "left: vast instances (not checked)"
+    assert out[-1].startswith("vast cleanup failed (HTTP 401)") and "run `ray-vast down` again" in out[-1]
+    assert "the body of the answer" not in "\n".join(out)
+
+    vast = FakeVast([{"id": 1, "label": f"ray-vast:{CLUSTER}"}])  # the key is good; the state files are gone
+    monkeypatch.setattr(commands, "VastClient", lambda key: vast)
+    assert cli.main(["down", str(cluster_yaml)]) == 0
+    assert vast.instances == [] and capsys.readouterr().out.splitlines()[-1] == "left: nothing"
+
+
+@pytest.mark.parametrize("key, body, reason", [
+    ("k", "<html>busy</html>", "JSONDecodeError"), ("k", '{"success": false}', "KeyError"), ("k", '{"instances": null}', "TypeError"),
+    ("k", "[]", "TypeError"), ("k", '{"instances": {}}', "TypeError"), ("k", '{"instances": [null]}', "AttributeError"),
+    ("k", '{"instances": ["x"]}', "AttributeError"), ("k", json.dumps({"instances": [{"label": f"ray-vast:{CLUSTER}"}]}), "KeyError"), ("s3cret\u201d", "{}", "UnicodeEncodeError")])
+def test_down_cleans_aws_when_the_vast_client_fails_with_another_error(aws, cluster_yaml, wheel, tmp_path, vast_server, key, body, reason):
+    run_up(aws, cluster_yaml, wheel, tmp_path)
+    messages = []
+    vast = VastClient(key, base_url=vast_server(body), sleep=lambda s: None)
+    left = commands.down(CLUSTER, REGION, aws, vast, tmp_path / "state", sleep=lambda s: None, out=messages.append)
+    assert left == ["vast instances (not checked)"] and what_is_left(aws, FakeVast()) == []
+    assert messages[-1].startswith("vast cleanup failed") and reason in messages[-1] and "s3cret" not in messages[-1]
 
 
 # --- where the head image gets ray-vast: `--wheel` > the source tree > PyPI ------------------------------------------------

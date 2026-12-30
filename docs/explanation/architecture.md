@@ -281,7 +281,7 @@ After it starts Ray, the bootstrap stays as PID 1 and becomes the watchdog.
 | Missing from vast's list for 60 seconds after the last list that showed it | Provider | Destroy. A live instance that the provider forgets costs money. |
 | vast status `exited` or an error | Provider | Destroy. |
 | An instance with the cluster label that the provider does not know | Provider (orphan sweep) | Destroy. |
-| `ray-vast down` | CLI | It terminates the head, then destroys every instance with the label. |
+| `ray-vast down` | CLI | It terminates the head, then destroys every instance with the label. After the head is terminated, it does this again. |
 
 The bootloader also never exits. After a hash mismatch, or after 10 minutes of download failures, it destroys its own instance.
 
