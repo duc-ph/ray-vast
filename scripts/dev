@@ -131,7 +131,7 @@ def wait_for_checks(sha):
 
 def refuse_ignored_files():
     """`git worktree remove` deletes the files that git ignores, for example a `.env` or the records of live tests."""
-    lines = out("git", "status", "--porcelain", "--ignored=matching").splitlines()
+    lines = out("git", "status", "--porcelain", "--ignored").splitlines()
     if ignored := [line[3:] for line in lines if line.startswith("!! ") and not CACHES.search(line[3:])]:
         raise Stop(f"the cleanup of {ROOT} would delete files that git ignores: {', '.join(ignored)}. Move them first")
 
