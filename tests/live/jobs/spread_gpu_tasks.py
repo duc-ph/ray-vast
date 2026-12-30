@@ -29,7 +29,7 @@ def on_gpu(index):
 
 
 ray.init()
-print(f"C8_SUBMITTED {time.time():.1f}", flush=True)
+print(f"SUBMITTED {time.time():.1f}", flush=True)
 group = placement_group([{"GPU": 1, "CPU": 1}] * BUNDLES, strategy="STRICT_SPREAD")
 ray.get(group.ready())
 print(f"ALL_PLACED {time.time():.1f}", flush=True)
@@ -38,5 +38,5 @@ results = ray.get([on_gpu.options(scheduling_strategy=PlacementGroupSchedulingSt
 for result in results:
     print(json.dumps(result), flush=True)
 containers = {r["container_id"] for r in results}
-print(f"C8_DONE {time.time():.1f} containers={len(containers)} node_types={sorted({str(r['node_type']) for r in results})}", flush=True)
+print(f"DONE {time.time():.1f} containers={len(containers)} node_types={sorted({str(r['node_type']) for r in results})}", flush=True)
 sys.exit(0 if len(containers) == BUNDLES and None not in containers else 1)

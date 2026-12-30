@@ -58,7 +58,7 @@ def s3(libraries):
 def library_job(cluster, env, record, script, torch=False, timeout=1800, env_vars=None):
     """One library job (jobs/<script> with jobs/jobcommon.py). Returns (word, data) of its JOB_RESULT line."""
     runtime_env = {**(TORCH_ENV if torch else {}), **({"env_vars": env_vars} if env_vars else {})}
-    files = [JOBS / script, JOB_COMMON, JOBS / "trainjob.py", JOBS / "data"]
+    files = [JOBS / script, JOB_COMMON, JOBS / "data"]
     job = cluster.job(env, ["python", script], record.dir, name=script.removesuffix(".py"), working_dir=livejob.workdir(*files),
                       runtime_env=runtime_env, prefix="JOB_RESULT", timeout=timeout)
     return job.word, job.data
@@ -137,7 +137,7 @@ def test_worker_limits_match_the_bootstrap_formula(record, libraries, env, where
         processes = libraries.processes_at_once(int(cid))
         record.check(f"{cid}: the start line gives processes at once = worker ports - 4", processes == ports - 4, (processes, ports))
         declared = libraries.config["available_node_types"][n["node_type"]]["resources"]["CPU"]
-        quota = host_facts(n, n.get("machine_id"))["quota"]
+        quota = host_facts(n)["quota"]
         cores = n["affinity"] if quota is None else min(n["affinity"], quota)
         record.check(f"{cid}: Ray CPUs = the declared CPU, the cores (affinity, quota) at least 90% of it",
                      n["ray_cpus"] == declared and cores >= 0.9 * declared, (n["ray_cpus"], declared, n["affinity"], quota))
@@ -434,9 +434,9 @@ def test_data_snippet_on_s3(record, libraries, env, s3, where):
 # --- destructive: the process-limit pairs ---------------------------------------------------------------------------------
 PAIRS = [  # (library, tuned (script, args), many (script, args), torch, job timeout in s)
     ("core", ("pair_core.py", "tuned"), ("pair_core.py", "many"), False, 900),
-    ("data", ("pair_data.py", "tuned2"), ("pair_data.py", "many"), False, 1200),
+    ("data", ("pair_data.py", "tuned"), ("pair_data.py", "many"), False, 1200),
     ("tune", ("pair_tuned.py", "tune"), ("pair_tune.py", "many"), False, 900),
-    ("serve", ("pair_serve.py", "full"), ("pair_serve.py", "many"), False, 900),
+    ("serve", ("pair_serve.py", "tuned"), ("pair_serve.py", "many"), False, 900),
     ("train", ("pair_tuned.py", "train"), ("pair_train.py", "many"), True, 2400),
     ("rllib", ("pair_tuned.py", "rllib"), ("pair_rllib.py", "many"), True, 1500),
 ]
@@ -491,7 +491,7 @@ def test_process_limit_pairs_on_a_worker_with_more_cpus_than_processes(record, l
     A many run ends early when its hang is proven (livejob.HangRule: the head's WARNING for the node and no progress for
     120 s); else the job's own guard (600 s) ends it."""
     node = one_worker(libraries, env, record)
-    limit = host_facts(node, node["machine_id"])["pids_max"]
+    limit = host_facts(node)["pids_max"]
     record.require(f"{where} has a pids limit", limit is not None, node.get("pids.max"))
     record.data("host", {k: node.get(k) for k in ("machine_id", "container_id", "pids.max", "cgroup", "ray_cpus", "ports")})
     wd = livejob.workdir(*JOBS.glob("pair*.py"), JOBS / "node_limits.py", JOBS / "cleanup.py")
@@ -522,9 +522,8 @@ def test_process_limit_pairs_on_a_worker_with_more_cpus_than_processes(record, l
             events = w.events("process_limit", instances=[node["container_id"]], lines=lines)
             warnings = [e.line for e in events]
             job_line = {"kind": job.word, **job.data}
-            # The many sizes are max(ports + 4, ...), above the ports at any limit, so the limit of this host is accepted.
             # A refused fork fails a tuned run; in a many run it is data (`refused_forks` of each pair).
-            verdict_word, reasons = verdict(kind, job_line, pre.get(target), post.get(target), warnings, limit_max=max(3328, limit))
+            verdict_word, reasons = verdict(kind, job_line, pre.get(target), post.get(target), warnings)
             refused = (events_max(post.get(target)) or 0) - (events_max(pre.get(target)) or 0)
             if kind == "many":
                 full = [e.line for e in events if e.fields["ports_in_use"] == e.fields["ports_total"]]
@@ -575,7 +574,7 @@ def test_a_host_with_14_to_63_direct_ports(record, libraries, env, where):
     offered, mapped = (same[0]["direct_port_count"] if same else None), node.get("identity_ports")
     vast_ports = sorted(int(k.split("/")[0]) for k in (instance.get("ports") or {}) if k.split("/")[0].isdigit()
                         and 70000 <= int(k.split("/")[0]) < 70064)
-    facts = host_facts(node, node.get("machine_id"))
+    facts = host_facts(node)
     ports, soft_limit = expected_limits(node)
     record.data("host", {**facts, "direct_port_count": offered, "instance_direct_port_count": instance.get("direct_port_count"),
                          "identity_ports_mapped": mapped, "vast_identity_ports": len(vast_ports),

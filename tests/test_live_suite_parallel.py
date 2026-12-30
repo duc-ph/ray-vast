@@ -275,11 +275,16 @@ def _run(tmp_path, suite, *args, extra_env=None):
 
 
 CLUSTERS = ("rvtest-aws", "rvtest-life", "rvtest-lib-big-a", "rvtest-lib-gpu")
+GROUPS = ("aws_only", "lifecycle", "libraries-big-a", "libraries-gpu")
 TEST_LABEL = "ray-vast-test-" + time.strftime("%Y%m%d", time.gmtime())
 
 
+def _teardowns(tmp_path):
+    return {group: json.loads((tmp_path / "results" / "_session" / group / "teardown" / "result.json").read_text()) for group in GROUPS}
+
+
 @pytest.mark.slow
-@pytest.mark.parametrize("workers", [[], ["-n", "2"], ["-n", "4"]], ids=["one process", "2 xdist workers", "4 xdist workers"])
+@pytest.mark.parametrize("workers", [[], ["-n", "4"]], ids=["one process", "4 xdist workers"])
 def test_each_cluster_is_up_and_ended_once_in_the_process_of_its_tests_and_the_run_wide_guards_run_once_after_every_end(tmp_path, workers):
     code, out, events = _run(tmp_path, _suite(tmp_path), *workers)
     assert code == 0, out
@@ -303,27 +308,36 @@ def test_each_cluster_is_up_and_ended_once_in_the_process_of_its_tests_and_the_r
     if workers:
         assert {e[2] for e in final}.isdisjoint({e[2] for e in events if e[0] in ("RUN", "UP")})  # the controller, not a worker
         assert len({e[2] for n, e in ups.items() if not n.startswith("rvtest-own")}) == int(workers[1])  # the clusters ran in parallel
-
-
-@pytest.mark.slow
-def test_each_cluster_group_ends_with_its_teardown_checks_and_a_down_that_leaves_something_fails_the_run(tmp_path):
-    suite = _suite(tmp_path)
-    code, out, events = _run(tmp_path, suite, "-n", "4")
-    assert code == 0, out
-    groups = ("aws_only", "lifecycle", "libraries-big-a", "libraries-gpu")
-    for group in groups:
-        teardown = json.loads((tmp_path / "results" / "_session" / group / "teardown" / "result.json").read_text())
-        assert teardown["outcome"] == "passed" and [(c["name"], c["ok"]) for c in teardown["checks"]] == [
-            ("the cluster ended cleanly (liverun.end_cluster)", True)], (group, teardown)
     libraries = [e for e in events if e[0] in ("KEEP_ONE", "DOWN", "END_CHECKS", "SWEEP") and e[1][0].removeprefix("ray-vast:").startswith("rvtest-lib-")]
     for name in {e[1][0] for e in libraries if e[0] == "DOWN"}:
         assert [e[0] for e in libraries if name in e[1][0]] == ["KEEP_ONE", "DOWN", "END_CHECKS", "SWEEP"]  # one worker runs at the `down`
+    for group, teardown in _teardowns(tmp_path).items():
+        assert teardown["outcome"] == "passed" and [(c["name"], c["ok"]) for c in teardown["checks"]] == [
+            ("the cluster ended cleanly (liverun.end_cluster)", True)], (group, teardown)
 
-    code, out, events = _run(tmp_path, suite, "-n", "4", extra_env={"DOWN_LEAVES": "1"})
+
+@pytest.mark.slow
+def test_a_down_that_leaves_something_and_a_secret_in_a_record_fail_the_teardown_of_their_cluster_and_the_run(tmp_path):
+    code, out, _ = _run(tmp_path, _suite(tmp_path), "-n", "4", extra_env={"DOWN_LEAVES": "1", "LEAK": "1"})
     assert code != 0 and "teardown of lifecycle" in out, out
-    teardown = json.loads((tmp_path / "results" / "_session" / "lifecycle" / "teardown" / "result.json").read_text())
-    assert teardown["outcome"] == "failed" and not teardown["checks"][0]["ok"]
-    assert "down left something (exit 0): left: security group sg-1" in teardown["checks"][0]["detail"]
+    details = {group: teardown["checks"][0]["detail"] for group, teardown in _teardowns(tmp_path).items()
+               if teardown["outcome"] == "failed" and not teardown["checks"][0]["ok"]}
+    assert sorted(details) == sorted(GROUPS)
+    assert all("down left something (exit 0): left: security group sg-1" in detail for detail in details.values()), details
+    # Each secret is found once: by the end of the cluster that owns the record, else by the scan of the process.
+    found = {group: detail for group, detail in details.items() if "secret scan" in detail}
+    assert sorted(found) == ["libraries-gpu", "lifecycle"], details  # jobs is gpu, scale is lifecycle; never a library in lifecycle
+    assert found["lifecycle"].endswith("/results/scale/leak.txt") and found["libraries-gpu"].endswith("/results/jobs[gpu]/leak.txt")
+    problems = (next((tmp_path / "results" / "_session" / "runs").glob("*/problems.txt"))).read_text().splitlines()
+    assert [p for p in problems if "secret scan" in p and "denials" in p] == ["the secret scan found 1 file(s): denials/leak.txt"]
+    assert sum("scale/leak.txt" in p for p in problems) == 1 and sum("jobs[gpu]/leak.txt" in p for p in problems) == 1
+
+
+@pytest.mark.slow
+def test_a_run_whose_tests_all_pass_fails_when_only_its_last_guards_find_a_problem(tmp_path):
+    code, out, _ = _run(tmp_path, _suite(tmp_path), "-k", "denials", extra_env={"LEAK": "1"})
+    assert "1 passed" in out and "LIVE SUITE PROBLEM: the secret scan found 1 file(s): denials/leak.txt" in out, out
+    assert code != 0, out
 
 
 @pytest.mark.slow
@@ -376,20 +390,6 @@ def test_a_release_cluster_with_a_foreign_name_joins_the_run_and_is_ended_once_b
     opened = tmp_path / "results" / "_session" / "runs"
     assert [p.name for p in opened.glob("*/opened/*.json")] == ["gpu-24gb.json"]
     assert [p.name for p in opened.glob("*/ended/*.json")] == ["gpu-24gb.json"]
-
-
-@pytest.mark.slow
-def test_a_secret_in_a_record_is_found_once_by_the_end_of_the_cluster_that_owns_the_record_else_by_the_process_scan(tmp_path):
-    code, _, _ = _run(tmp_path, _suite(tmp_path), "-n", "4", extra_env={"LEAK": "1"})
-    assert code != 0
-    teardowns = {group: json.loads((tmp_path / "results" / "_session" / group / "teardown" / "result.json").read_text())["checks"][0]
-                 for group in ("aws_only", "lifecycle", "libraries-big-a", "libraries-gpu")}
-    found = {group: check["detail"] for group, check in teardowns.items() if not check["ok"]}
-    assert sorted(found) == ["libraries-gpu", "lifecycle"], teardowns  # jobs is gpu, scale is lifecycle; never a library in lifecycle
-    assert found["lifecycle"].endswith("/results/scale/leak.txt") and found["libraries-gpu"].endswith("/results/jobs[gpu]/leak.txt")
-    problems = (next((tmp_path / "results" / "_session" / "runs").glob("*/problems.txt"))).read_text().splitlines()
-    assert [p for p in problems if "secret scan" in p and "denials" in p] == ["the secret scan found 1 file(s): denials/leak.txt"]
-    assert sum("scale/leak.txt" in p for p in problems) == 1 and sum("jobs[gpu]/leak.txt" in p for p in problems) == 1  # no second scan
 
 
 FAST_WAIT = '''
@@ -467,7 +467,7 @@ def test_a_wait_of_the_lifecycle_group_that_times_out_fails_its_test_and_never_p
         assert [e[1] for e in events if e[0] == "JOB"] == [["hold.py"]]  # no second hold after the failed wait
     else:  # the hold fixture: no HOLD_READY in 1800 s is an error of each test that uses it
         assert "1 error" in out and "the hold job printed no HOLD_READY in 1800 s" in out, out
-        assert not record.exists()  # the module fixture runs before the record: the summary says NOT RUN, never PASS
+        assert not record.exists()  # the module fixture runs before the record: no record, never a PASS
         assert [e[0] for e in events if e[0] in ("JOB", "JOB_STOP")] == ["JOB", "JOB_STOP"]
 
 

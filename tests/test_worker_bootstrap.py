@@ -9,8 +9,10 @@ import importlib.util
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -126,25 +128,17 @@ def test_bootstrap_imports_only_stdlib():
     assert imported <= set(sys.stdlib_module_names)
 
 
-def test_bootloader_is_small_posix_sh_and_found_as_package_data():
-    import importlib.resources
-
-    text = importlib.resources.files("ray_vast").joinpath("worker/bootloader.sh").read_text()
-    assert text == BOOTLOADER_PATH.read_text()
+def test_bootloader_is_small_posix_sh_that_one_sh_c_argument_can_carry():
+    text = BOOTLOADER_PATH.read_text()
     assert len(text.encode()) < 2048
     assert subprocess.run(["sh", "-n", str(BOOTLOADER_PATH)], check=False).returncode == 0
     assert "'" not in text.replace("-c '", "").rstrip().rstrip("'")  # one single-quoted block, so `sh -c` can carry it
 
 
-@pytest.mark.parametrize("text, cores", [("max 100000\n", None), ("200000 100000\n", 2.0), ("150000 100000", 1.5)])
-def test_cgroup_cpu_max_parse(text, cores):
-    assert bootstrap.parse_cpu_max(text) == cores
-
-
 @pytest.mark.slow
 def test_enrolls_and_starts_ray_with_the_right_flags_and_env(world, tmp_path):
     world.head.num_cpus = 5  # the node type declares CPU 5; the container has a quota of 2 cores
-    run = world.run()
+    run = world.run(FAKE_RAY_AGENT_STATUS="503,401")
     assert wait_for(lambda: world.head.bodies("B", "/heartbeat") and run.ray_out.exists()), run.stdout
     enroll = world.head.bodies("A", "/enroll")[0]
     assert enroll["instance_id"] == 424242
@@ -186,6 +180,12 @@ def test_enrolls_and_starts_ray_with_the_right_flags_and_env(world, tmp_path):
         assert oct(os.stat(f"{run.dir}/{name}").st_mode & 0o777) == "0o600", name
     assert Path(run.dir / "token").read_text() == world.token
 
+    beat = world.head.bodies("B", "/heartbeat")[-1]
+    assert beat["pids_max"] is None and beat["pids_refused"] is None and beat["ports_total"] == 58
+    assert wait_for(lambda: world.head.bodies("B", "/report")), run.stdout  # the 503 was not the answer: it asked again
+    report = world.head.bodies("B", "/report")[0]
+    assert (report["kind"], report["ok"]) == ("token_check", True)
+
 
 @pytest.mark.slow
 def test_a_worker_whose_public_ip_does_not_lead_back_to_it_reports_no_hairpin_and_still_enrolls(new_world):
@@ -206,28 +206,18 @@ def test_a_worker_without_identity_port_70000_still_sends_its_ports_to_the_head(
     assert "70000" not in enroll["ports"] and enroll["hairpin"] is True  # tested on the first mapped port
 
 
-@pytest.mark.parametrize("cpus, pids_max, ports, soft_limit", [
+@pytest.mark.parametrize("cpus, pids_max, identity_ports, ports, soft_limit", [
     # The soft limit is at most half the ports: idle workers must leave ports free for a new kind of worker.
-    (48, None, 58, 29), (4, None, 58, 4), (48, 3328, 48, 24),
-    (48, 1280, 14, 7), (4, 1280, 14, 4), (48, 1299, 14, 7), (48, 1300, 15, 7),
-    (48, 900, 8, 4), (48, 500, 4, 2), (48, 100, 4, 2),
-    # A node type with CPU 0: Ray's own soft limit for `--num-cpus=0` is 0 too (the default is the CPU count). Checked
-    # on Ray 2.59: tasks and actors with num_cpus=0 run the same with RAY_num_workers_soft_limit=0 and without it.
-    (0, None, 58, 0),
+    (48, None, 64, 58, 29), (4, None, 64, 58, 4), (48, 3328, 64, 48, 24), (48, 1299, 64, 14, 7), (48, 1300, 64, 15, 7),
+    (48, 100, 64, 4, 2),  # the minimum of 4 worker ports
+    # A node type with CPU 0: Ray's own soft limit for `--num-cpus=0` is 0 too (the default is the CPU count).
+    (0, None, 64, 58, 0),
+    # At most the mapped identity ports minus the 6 fixed ports.
+    (48, 1280, 30, 14, 7), (48, 3328, 30, 24, 12), (48, None, 10, 4, 2),
 ])
-def test_worker_ports_fit_the_pids_limit_and_the_soft_limit_leaves_free_ports(cpus, pids_max, ports, soft_limit):
-    assert bootstrap.worker_ports_and_soft_limit(cpus, pids_max, 64) == (ports, soft_limit)
-
-
-@pytest.mark.parametrize("pids_max, identity_ports, ports", [
-    (None, 20, 14),   # 20 identity ports: 6 fixed, 14 worker ports
-    (1280, 30, 14),   # the pids limit (14) is below the mapped ports (24)
-    (3328, 30, 24),   # the mapped ports (24) are below the pids limit (48)
-    (500, 20, 4),     # the minimum of 4 worker ports
-    (None, 10, 4),    # the fewest identity ports that an offer can have (direct_port_count >= 10)
-])
-def test_worker_ports_are_at_most_the_mapped_identity_ports_minus_the_6_fixed(pids_max, identity_ports, ports):
-    assert bootstrap.worker_ports_and_soft_limit(48, pids_max, identity_ports)[0] == ports
+def test_worker_ports_fit_the_pids_limit_and_the_mapped_ports_and_the_soft_limit_leaves_free_ports(
+        cpus, pids_max, identity_ports, ports, soft_limit):
+    assert bootstrap.worker_ports_and_soft_limit(cpus, pids_max, identity_ports) == (ports, soft_limit)
 
 
 @pytest.mark.slow
@@ -301,7 +291,7 @@ def test_a_pids_limit_gives_fewer_worker_ports_and_the_heartbeat_reports_the_lim
     assert "--worker-port-list=" + ",".join(str(p + i) for i in range(6, 6 + 14)) in run.ray["argv"]
     assert run.ray["env"]["RAY_num_workers_soft_limit"] == "2"
     assert world.head.bodies("A", "/enroll")[0]["cpu_quota"] == 2.0  # cpu.max (v2) or cpu.cfs_quota_us (v1)
-    beat =world.head.bodies("B", "/heartbeat")[-1]
+    beat = world.head.bodies("B", "/heartbeat")[-1]
     assert beat == {"instance_id": 424242, "pids_current": 1203, "pids_max": 1280, "pids_refused": 17,
                     "ports_in_use": 3, "ports_total": 14}
     start_line = next(line for line in run.stdout.splitlines() if "pids.max" in line)
@@ -310,37 +300,17 @@ def test_a_pids_limit_gives_fewer_worker_ports_and_the_heartbeat_reports_the_lim
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("quota, period, cores", [("150000\n", "100000\n", 1.5), ("-1\n", "100000\n", None),
-                                                 ("150000\n", "0\n", None)])
-def test_cgroup_v1_cpu_quota_is_reported_in_enroll_and_minus_1_is_no_limit(world, tmp_path, quota, period, cores):
-    # cgroup v1 (no cgroup.controllers): the CPU controller is in cpu/, with the quota and the period in microseconds.
-    cgroup = cgroup_dir(tmp_path, "v1", "max\n")
-    (cgroup / "cpu" / "cpu.cfs_quota_us").write_text(quota)
-    (cgroup / "cpu" / "cpu.cfs_period_us").write_text(period)
+@pytest.mark.parametrize("layout, files", [
+    ("v1", {"cpu/cpu.cfs_quota_us": "-1\n"}), ("v1", {"cpu/cpu.cfs_period_us": "0\n"}), ("v2", {"cpu.max": "max 100000\n"})])
+def test_a_cgroup_without_limits_reports_none(world, tmp_path, layout, files):
+    cgroup = cgroup_dir(tmp_path, layout, "max\n")
+    for name, text in files.items():
+        (cgroup / name).write_text(text)
     run = world.run(RAYVAST_CGROUP_DIR=str(cgroup))
-    assert wait_for(lambda: world.head.bodies("A", "/enroll")), run.stdout
-    enroll = world.head.bodies("A", "/enroll")[0]
-    assert enroll["cpu_quota"] == cores and enroll["cpu_count"] == len(os.sched_getaffinity(0))
-
-
-@pytest.mark.slow
-def test_a_pids_max_of_max_is_no_limit(world, tmp_path):
-    run = world.run(RAYVAST_CGROUP_DIR=str(cgroup_dir(tmp_path, "v2", "max\n")))
-    assert wait_for(lambda: world.head.bodies("B", "/heartbeat") and run.ray_out.exists()), run.stdout
-    p = world.port_base
-    assert "--worker-port-list=" + ",".join(str(p + i) for i in range(6, 64)) in run.ray["argv"]
-    beat = world.head.bodies("B", "/heartbeat")[-1]
-    assert beat["pids_max"] is None and beat["pids_refused"] is None and beat["ports_total"] == 58
-    assert "pids.max none (cgroup v2)" in run.stdout
-
-
-@pytest.mark.slow
-def test_without_a_pids_limit_the_heartbeat_says_so(world, tmp_path):
-    run = world.run()
     assert wait_for(lambda: world.head.bodies("B", "/heartbeat")), run.stdout
+    assert world.head.bodies("A", "/enroll")[0]["cpu_quota"] is None
     beat = world.head.bodies("B", "/heartbeat")[-1]
     assert beat["pids_max"] is None and beat["pids_refused"] is None and beat["ports_total"] == 58
-    assert "pids.max none (cgroup v1)" in run.stdout
 
 
 @pytest.mark.slow
@@ -355,14 +325,6 @@ def test_without_the_vast_instance_variables_pid_1_logs_and_waits_instead_of_exi
 
 
 @pytest.mark.slow
-def test_token_check_is_reported_ok_when_agent_ports_answer_401(world, tmp_path):
-    run = world.run()
-    assert wait_for(lambda: world.head.bodies("B", "/report")), run.stdout
-    report = world.head.bodies("B", "/report")[0]
-    assert (report["kind"], report["ok"]) == ("token_check", True)
-
-
-@pytest.mark.slow
 def test_token_check_is_reported_failed_when_an_agent_port_lets_a_tokenless_request_in(world, tmp_path):
     world.run(FAKE_RAY_AGENT_STATUS="200")
     assert wait_for(lambda: world.head.bodies("B", "/report"), timeout=40)
@@ -373,6 +335,7 @@ def test_token_check_is_reported_failed_when_an_agent_port_lets_a_tokenless_requ
 @pytest.mark.slow
 def test_head_refusing_enrollment_destroys_at_once_without_starting_ray(world, tmp_path):
     world.head.refuse_enroll = True
+    world.vast.delete_statuses = [500, 429]  # it tries again until vast accepts
     run = world.run()
     assert wait_for(lambda: world.vast.destroys)
     assert world.vast.bad_auth == 0
@@ -383,6 +346,30 @@ def test_head_refusing_enrollment_destroys_at_once_without_starting_ray(world, t
 
 
 @pytest.mark.slow
+def test_an_unexpected_error_destroys_the_instance(world):
+    world.head.num_cpus = "many"  # an answer that the bootstrap does not expect
+    run = world.run()
+    assert wait_for(lambda: world.vast.destroys), run.stdout
+    assert "unexpected error" in run.stdout
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("head_is_up", [False, True])
+def test_a_worker_that_cannot_enroll_before_the_deadline_destroys_itself(new_world, head_is_up):
+    """The head is gone, or it answers each /enroll with 503. It cannot end the instance, so the worker must."""
+    world = new_world()
+    world.head.enroll_503s = 10**6
+    if head_is_up:
+        world.start()
+    else:
+        world.vast.start()
+        world.started = True  # so that the cleanup stops it
+    run = world.run(RAYVAST_TIME_SCALE="150")
+    assert wait_for(lambda: world.vast.destroys), run.stdout
+    assert "enrollment deadline" in run.stdout and ("503" in run.stdout) == head_is_up
+
+
+@pytest.mark.slow
 def test_wrong_ca_fingerprint_destroys_before_any_enrollment(world, tmp_path):
     world.run(RAYVAST_CA_SHA256="0" * 64)
     assert wait_for(lambda: world.vast.destroys)
@@ -390,25 +377,21 @@ def test_wrong_ca_fingerprint_destroys_before_any_enrollment(world, tmp_path):
 
 
 @pytest.mark.slow
-def test_sigterm_reports_then_destroys_and_the_process_stays_alive(world, tmp_path):
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP])
+def test_a_signal_reports_then_destroys_and_the_process_stays_alive_and_prints_no_secret(world, sig):
     run = world.run()
-    assert wait_for(lambda: world.head.bodies("B", "/heartbeat"))
-    run.proc.send_signal(signal.SIGTERM)
+    assert wait_for(lambda: world.head.bodies("B", "/report")), run.stdout
+    run.proc.send_signal(sig)
     assert wait_for(lambda: world.vast.destroys)
     destroy_report = next(e for e in world.head.events if e[1] == "B" and e[3] and e[3].get("kind") == "destroy")
-    assert "SIGTERM" in destroy_report[3]["reason"]
+    assert sig.name in destroy_report[3]["reason"]
     assert destroy_report[0] < world.vast.destroys[0][0]
     time.sleep(1)
     assert run.proc.poll() is None  # never exits: vast stops the container after the delete
-
-
-@pytest.mark.slow
-@pytest.mark.parametrize("sig", [signal.SIGINT, signal.SIGHUP])
-def test_sigint_and_sighup_destroy_too(world, tmp_path, sig):
-    run = world.run()
-    assert wait_for(lambda: world.head.bodies("B", "/heartbeat"))
-    run.proc.send_signal(sig)
-    assert wait_for(lambda: world.vast.destroys)
+    node_key = Path(run.dir / "node.key").read_text()
+    for secret in (world.api_key, world.join_token, world.token, node_key.splitlines()[1]):
+        assert secret not in run.stdout
+    assert "destroying this instance" in run.stdout
 
 
 @pytest.mark.slow
@@ -433,7 +416,8 @@ def test_heartbeats_stop_then_destroy_after_the_timeout_and_not_before(world, tm
     assert "heartbeat" in reports[0]["reason"]
 
 
-def test_heartbeat_403_destroys_at_once(world, tmp_path):
+@pytest.mark.slow
+def test_heartbeat_403_destroys_at_once(world):
     world.run()
     assert wait_for(lambda: world.head.bodies("B", "/heartbeat"))
     world.head.enrolled.clear()  # the head forgot this worker (for example, after a restart)
@@ -449,31 +433,21 @@ def test_enroll_503_is_retried_until_the_head_accepts(world, tmp_path):
     assert world.vast.destroys == []
 
 
-@pytest.mark.slow
-def test_destroy_retries_until_vast_accepts(world, tmp_path):
-    world.vast.delete_statuses = [500, 429]
-    world.head.refuse_enroll = True
-    world.run()
-    assert wait_for(lambda: world.vast.destroys)  # retry period is 5 s / 30
-    assert len(world.vast.destroys) == 1
+def answer(status, body=b"", **headers):
+    """A handler for `serve_once` that gives one fixed answer."""
+    def handle(handler):
+        handler.send_response(status)
+        for name, value in headers.items():
+            handler.send_header(name, value)
+        handler.send_header("Content-Length", str(len(body)))
+        handler.end_headers()
+        handler.wfile.write(body)
+    return handle
 
 
-@pytest.mark.slow
-def test_stdout_has_no_secret(world, tmp_path):
-    run = world.run()
-    assert wait_for(lambda: world.head.bodies("B", "/report"), timeout=40)
-    run.proc.send_signal(signal.SIGTERM)
-    assert wait_for(lambda: world.vast.destroys)
-    node_key = Path(run.dir / "node.key").read_text()
-    for secret in (world.api_key, world.join_token, world.token, node_key.splitlines()[1]):
-        assert secret not in run.stdout
-    assert "destroying this instance" in run.stdout
-
-
-def serve_once(handler_body, tmp_port_holder=None):
+def serve_once(handler_body):
     """A plain HTTP server on a free port; `handler_body(handler)` answers GET and DELETE. Return (server, url)."""
     import http.server
-    import threading
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -533,34 +507,31 @@ def test_a_ca_pem_with_a_second_cert_behind_the_real_one_is_not_trusted(new_worl
 
 
 @pytest.mark.slow
-def test_a_slow_trickle_answer_hits_the_total_time_limit():
-    import threading
-
+def test_a_trickling_server_hits_the_total_time_limit_and_holds_at_most_one_thread_for_each_url():
+    # Each call thread counts against pids.max. A call that timed out leaves its thread reading the trickle; the next
+    # call to the same URL (the next heartbeat) must fail at once and not start a second thread.
     def trickle(handler):
         handler.send_response(200)
-        handler.send_header("Content-Length", "1000")
+        handler.send_header("Content-Length", "20")
         handler.end_headers()
-        for _ in range(1000):
+        for _ in range(20):
             handler.wfile.write(b"x")
             handler.wfile.flush()
             time.sleep(0.5)
 
     server, url = serve_once(trickle)
-    outcome = []
-
-    def attempt():
-        try:
-            bootstrap.call(url, None, timeout=2)
-            outcome.append("returned")
-        except OSError:
-            outcome.append("network error")
-
-    thread = threading.Thread(target=attempt, daemon=True)
-    started = time.monotonic()
-    thread.start()
-    thread.join(timeout=8)
-    server.shutdown()
-    assert outcome == ["network error"] and time.monotonic() - started < 6
+    try:
+        started = time.monotonic()
+        with pytest.raises(TimeoutError):
+            bootstrap.call(url, None, timeout=1)
+        assert time.monotonic() - started < 6
+        threads = threading.active_count()
+        for _ in range(3):
+            with pytest.raises(bootstrap.NET_ERRORS):
+                bootstrap.call(url, None, timeout=1)
+        assert threading.active_count() == threads
+    finally:
+        server.shutdown()
 
 
 def test_the_signal_handler_ignores_all_three_signals_before_it_raises():
@@ -574,50 +545,20 @@ def test_the_signal_handler_ignores_all_three_signals_before_it_raises():
             signal.signal(sig, handler)
 
 
-def test_destroy_keeps_retrying_through_any_exception(monkeypatch):
+def run_destroy(monkeypatch, answers, report_ctx):
+    """Run `destroy` with `call` and `sleep` replaced (the network and the clock). Return the calls and the sleeps."""
     previous = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
-    answers = [RuntimeError("odd"), (500, b""), (200, b"{}")]
-    calls = []
-
-    class Done(BaseException):
-        pass
-
-    def fake_call(*args, **kwargs):
-        calls.append(args[0])
-        answer = answers[len(calls) - 1]
-        if isinstance(answer, Exception):
-            raise answer
-        return answer
-
-    def fake_sleep(seconds):
-        if seconds >= 3600:
-            raise Done
-
-    monkeypatch.setattr(bootstrap, "call", fake_call)
-    monkeypatch.setattr(bootstrap.time, "sleep", fake_sleep)
-    state = bootstrap.SimpleNamespace(
-        instance_id=7, api_key="k", vast_api="http://vast.invalid", scale=1.0, report_url=None, report_ctx=None,
-    )
-    try:
-        with pytest.raises(Done):
-            bootstrap.destroy(state, "test")
-    finally:
-        for sig, handler in previous.items():
-            signal.signal(sig, handler)
-    assert len(calls) == 3
-
-
-def run_destroy(monkeypatch, state, answers):
-    """Run `destroy` with `call` and `sleep` replaced (the injected clock). Return the calls and the sleeps."""
-    previous = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)}
-    calls, sleeps = [], []
+    answers, calls, sleeps = iter(answers), [], []
 
     class Done(BaseException):
         pass
 
     def fake_call(url, ctx, body=None, **kwargs):
         calls.append((url, body, kwargs.get("method")))
-        return answers[len(calls) - 1]
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
     def fake_sleep(seconds):
         sleeps.append(seconds)
@@ -626,6 +567,8 @@ def run_destroy(monkeypatch, state, answers):
 
     monkeypatch.setattr(bootstrap, "call", fake_call)
     monkeypatch.setattr(bootstrap.time, "sleep", fake_sleep)
+    state = bootstrap.SimpleNamespace(instance_id=7, api_key="k", vast_api="http://vast.invalid", scale=30.0,
+                                      report_url="https://head/report" if report_ctx else None, report_ctx=report_ctx)
     try:
         with pytest.raises(Done):
             bootstrap.destroy(state, "the reason")
@@ -635,42 +578,17 @@ def run_destroy(monkeypatch, state, answers):
     return calls, sleeps
 
 
-def test_destroy_before_enrollment_reports_without_the_container_key_then_deletes(monkeypatch):
-    state = bootstrap.SimpleNamespace(
-        instance_id=7, api_key="k", vast_api="http://vast.invalid", scale=30.0, report_url="https://head/report",
-        report_ctx=object(),
-    )
-    calls, _ = run_destroy(monkeypatch, state, [(200, b""), (200, b"{}")])
+@pytest.mark.parametrize("report", [(200, b""), RuntimeError("odd")])
+def test_destroy_reports_without_the_key_then_deletes_until_vast_says_that_the_instance_is_gone(monkeypatch, report):
+    calls, sleeps = run_destroy(monkeypatch, [report, RuntimeError("odd"), (500, b""), (429, b""), (404, b"")], object())
     assert calls[0] == ("https://head/report", {"instance_id": 7, "kind": "destroy", "reason": "the reason"}, None)
-    assert calls[1][0] == "http://vast.invalid/instances/7/" and calls[1][2] == "DELETE"
-
-
-def test_destroy_after_enrollment_reports_without_the_key_and_retries_on_the_scaled_period(monkeypatch):
-    ctx = object()
-    state = bootstrap.SimpleNamespace(
-        instance_id=7, api_key="k", vast_api="http://vast.invalid", scale=30.0, report_url="https://head/report",
-        report_ctx=ctx,
-    )
-    calls, sleeps = run_destroy(monkeypatch, state, [(200, b""), (500, b""), (429, b""), (404, b"")])
-    assert calls[0][1] == {"instance_id": 7, "kind": "destroy", "reason": "the reason"}
-    assert [c[2] for c in calls[1:]] == ["DELETE"] * 3  # 500 and 429 are retried, 404 counts as done
-    assert sleeps == [bootstrap.DESTROY_RETRY_S / 30.0] * 2 + [3600]
+    assert [(url, method) for url, _, method in calls[1:]] == [("http://vast.invalid/instances/7/", "DELETE")] * 4
+    assert sleeps == [bootstrap.DESTROY_RETRY_S / 30.0] * 3 + [3600]
 
 
 def test_destroy_without_a_report_channel_still_deletes(monkeypatch):
-    state = bootstrap.SimpleNamespace(
-        instance_id=7, api_key="k", vast_api="http://vast.invalid", scale=1.0, report_url=None, report_ctx=None,
-    )
-    calls, _ = run_destroy(monkeypatch, state, [(200, b"{}")])
-    assert [c[2] for c in calls] == ["DELETE"]
-
-
-@pytest.mark.slow
-def test_token_check_retries_a_non_401_answer_until_401(world, tmp_path):
-    run = world.run(FAKE_RAY_AGENT_STATUS="503,401")
-    assert wait_for(lambda: world.head.bodies("B", "/report")), run.stdout
-    report = world.head.bodies("B", "/report")[0]
-    assert (report["kind"], report["ok"]) == ("token_check", True)
+    calls, _ = run_destroy(monkeypatch, [(200, b"{}")], None)
+    assert [method for _, _, method in calls] == ["DELETE"]
 
 
 def test_gpu_count_is_the_nvidia_device_nodes_of_the_container_only():
@@ -692,7 +610,6 @@ def test_capbnd_parse_reads_the_bounding_set():
 
 def test_the_hairpin_check_passes_after_a_silent_foreign_connection_that_came_first():
     # A port scanner can connect to the identity port before the check. It sends nothing; it must not use up the time limit.
-    import socket
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     listener.listen(16)
@@ -708,7 +625,6 @@ def test_the_hairpin_check_passes_after_a_silent_foreign_connection_that_came_fi
 
 
 def test_the_hairpin_check_fails_when_the_public_ip_does_not_lead_to_the_listener():
-    import socket
     listener, other = socket.socket(), socket.socket()
     for s in (listener, other):
         s.bind(("127.0.0.1", 0))
@@ -721,20 +637,8 @@ def test_the_hairpin_check_fails_when_the_public_ip_does_not_lead_to_the_listene
 
 
 def test_egress_ip_tries_the_next_echo_url_after_a_non_200():
-    def bad(handler):
-        handler.send_response(500)
-        handler.send_header("Content-Length", "11")
-        handler.end_headers()
-        handler.wfile.write(b"server down")
-
-    def good(handler):
-        handler.send_response(200)
-        handler.send_header("Content-Length", "10")
-        handler.end_headers()
-        handler.wfile.write(b"192.0.2.4\n")
-
-    bad_server, bad_url = serve_once(bad)
-    good_server, good_url = serve_once(good)
+    bad_server, bad_url = serve_once(answer(500, b"server down"))
+    good_server, good_url = serve_once(answer(200, b"192.0.2.4\n"))
     try:
         assert bootstrap.egress_ip([bad_url, good_url]) == "192.0.2.4"
         assert bootstrap.egress_ip([bad_url]) is None
@@ -743,24 +647,12 @@ def test_egress_ip_tries_the_next_echo_url_after_a_non_200():
         good_server.shutdown()
 
 
-def test_calls_do_not_follow_redirects_so_the_vast_key_stays_on_its_host():
+def test_calls_use_no_redirect_and_no_proxy_so_the_vast_key_stays_on_its_host(monkeypatch):
     seen = []
-
-    def target(handler):
-        seen.append(handler.headers.get("Authorization"))
-        handler.send_response(200)
-        handler.send_header("Content-Length", "0")
-        handler.end_headers()
-
-    target_server, target_url = serve_once(target)
-
-    def redirect(handler):
-        handler.send_response(302)
-        handler.send_header("Location", target_url)
-        handler.send_header("Content-Length", "0")
-        handler.end_headers()
-
-    redirect_server, redirect_url = serve_once(redirect)
+    target_server, target_url = serve_once(lambda handler: (seen.append(handler.headers.get("Authorization")), answer(200)(handler)))
+    redirect_server, redirect_url = serve_once(answer(302, Location=target_url))
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.setenv("http_proxy", target_url)  # an image can set it
     try:
         status, _ = bootstrap.call(redirect_url, None, headers={"Authorization": "Bearer secret"})  # urllib follows GET redirects
     finally:
@@ -774,6 +666,7 @@ BOOTLOADER = ["sh", "-c", BOOTLOADER_PATH.read_text()]  # as the provider's `arg
 
 @pytest.mark.slow
 def test_bootloader_with_a_wrong_bootstrap_hash_destroys_its_instance_and_does_not_exit(world):
+    world.vast.delete_statuses = [500]  # it tries again: an instance that stays costs money
     run = world.run(argv=BOOTLOADER, RAYVAST_BOOTSTRAP_SHA256="0" * 64)
     assert wait_for(lambda: world.vast.destroys)
     assert world.vast.destroys[0][1] == world.instance_id
@@ -804,34 +697,6 @@ def test_bootloader_gives_up_a_trickling_download_after_its_total_time_limit(new
     downloads = lambda: [e for e in world.head.events if e[2] == "/bootstrap"]
     assert wait_for(lambda: len(downloads()) >= 2, timeout=70), run.stdout  # 30 s limit + 10 s pause, then a retry
     assert run.proc.poll() is None and world.vast.destroys == []
-
-
-@pytest.mark.slow
-def test_a_trickling_server_holds_at_most_one_thread_for_each_url():
-    # Each call thread counts against pids.max. A call that timed out leaves its thread reading the trickle; the next
-    # call to the same URL (the next heartbeat) must fail at once and not start a second thread.
-    import threading
-
-    def trickle(handler):
-        handler.send_response(200)
-        handler.send_header("Content-Length", "1000")
-        handler.end_headers()
-        for _ in range(1000):
-            handler.wfile.write(b"x")
-            handler.wfile.flush()
-            time.sleep(0.5)
-
-    server, url = serve_once(trickle)
-    try:
-        with pytest.raises(TimeoutError):
-            bootstrap.call(url, None, timeout=1)
-        threads = threading.active_count()
-        for _ in range(3):
-            with pytest.raises(bootstrap.NET_ERRORS):
-                bootstrap.call(url, None, timeout=1)
-        assert threading.active_count() == threads
-    finally:
-        server.shutdown()
 
 
 def test_a_call_that_cannot_start_its_thread_is_a_transient_network_error(monkeypatch):

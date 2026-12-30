@@ -2,11 +2,9 @@
 #   many:  60 replicas with num_cpus = min(0.1, cpus / 61) (they fit the CPUs). Each replica is one worker process, and the node also
 #          runs a Serve proxy: more processes than worker ports. Some replicas never start, so serve.run never returns:
 #          the job hangs.
-#   tuned: num_replicas = budget // 2 (budget = ports - 4), ray_actor_options={"num_cpus": min(1, cpus / (replicas + 1))}.
-#   full:  num_replicas = budget, ray_actor_options={"num_cpus": cpus / budget} (the rule of the library pages: N replicas).
-#   default: num_replicas = cpus with Serve's default ray_actor_options ({"num_cpus": 1}): one replica for each CPU.
+#   tuned: num_replicas = budget (budget = ports - 4), ray_actor_options={"num_cpus": cpus / budget} (the rule of the library pages: N replicas).
 # Ends with serve.shutdown() (the live test also runs cleanup.py after a hang).
-# Usage: python pair_serve.py many|tuned|full|default
+# Usage: python pair_serve.py many|tuned
 import time
 
 from ray import serve
@@ -16,18 +14,17 @@ from paircommon import PROGRESS, SCALE, error_info, finish, start, target
 ID = "pair_serve"
 mode = start(ID, 600)
 cpus, ports, budget = target()
-replicas = {"many": max(ports + 4, int(60 * SCALE)), "full": budget, "default": int(cpus)}.get(mode, max(1, budget // 2))
-replica_cpu = cpus / budget if mode == "full" else round(min(0.1 if mode == "many" else 1, cpus / (replicas + 1)), 4)
-options = {} if mode == "default" else {"ray_actor_options": {"num_cpus": replica_cpu}}
+replicas = max(ports + 4, int(60 * SCALE)) if mode == "many" else budget
+replica_cpu = round(min(0.1, cpus / (replicas + 1)), 4) if mode == "many" else cpus / budget
 
 
-@serve.deployment(num_replicas=replicas, **options)
+@serve.deployment(num_replicas=replicas, ray_actor_options={"num_cpus": replica_cpu})
 class Echo:
     def __call__(self, i):
         return i
 
 
-params = {"num_replicas": replicas, "replica_cpu": "default 1" if mode == "default" else replica_cpu}
+params = {"num_replicas": replicas, "replica_cpu": replica_cpu}
 print(f"JOB_PARAMS {params}", flush=True)
 PROGRESS.update(params, stage="serve.run")
 try:

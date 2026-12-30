@@ -1,16 +1,13 @@
-"""Ray 2.59 autoscaler v2: our provider behind the real NodeProviderAdapter (signature and tag compatibility, $0).
+"""The autoscaler v2 of the installed Ray: our provider behind the real NodeProviderAdapter (signature and tag compatibility, $0).
 The full autoscaler end-to-end test is tests/test_local_cluster.py."""
 import time
 
-import pytest
 import yaml
 from ray.autoscaler.v2.instance_manager.config import FileConfigReader
 from ray.autoscaler.v2.instance_manager.node_provider import NodeProviderAdapter
 
 from fakes.provider_env import offer
 from ray_vast.config import bootstrap_config
-
-pytestmark = pytest.mark.slow  # imports Ray and runs the provider threads
 
 CLUSTER = {
     "cluster_name": "c1",

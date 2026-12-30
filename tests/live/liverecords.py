@@ -78,26 +78,18 @@ def _verdict(result):
     return "FAIL", reason.splitlines()[0][:300] if reason else "failed"
 
 
-def summary_table(root, expected=None):
-    """A markdown table of the results under `root` (one directory for each run: `<name>` or `<name>[<param>]`).
-    `expected`: the test names to list, in this order (default: every record under `root`); one with no result.json is
-    NOT RUN."""
+def summary_table(root):
+    """A markdown table of the results under `root` (one directory for each run: `<name>` or `<name>[<param>]`)."""
     root = Path(root)
-    runs = {}
+    lines = ["| Test | Result | Time (s) | Line | Evidence |", "|---|---|---|---|---|"]
     for path in sorted(root.glob("*/result.json")):
         if re.search(r"\.run\d+$", path.parent.name):  # an earlier run of a scenario (Recorder keeps it); the last run counts
             continue
         result = json.loads(path.read_text())
-        runs.setdefault(path.parent.name.split("[")[0], []).append((path.parent.name, result))
-    lines = ["| Test | Result | Time (s) | Line | Evidence |", "|---|---|---|---|---|"]
-    for scenario in runs if expected is None else expected:
-        for name, result in runs.get(scenario, [(scenario, None)]):
-            if result is None:
-                lines.append(f"| {name} | NOT RUN | | | |")
-                continue
-            word, line = _verdict(result)
-            line = " ".join(line.replace("|", "/").split())  # one row: no line break, no pipe
-            lines.append(f"| {name} | {word} | {result.get('wall_s', '')} | {line} | `{root.name}/{name}/` |")
+        word, line = _verdict(result)
+        line = " ".join(line.replace("|", "/").split())  # one row: no line break, no pipe
+        name = path.parent.name
+        lines.append(f"| {name} | {word} | {result.get('wall_s', '')} | {line} | `{root.name}/{name}/` |")
     return "\n".join(lines) + "\n"
 
 

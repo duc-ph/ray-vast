@@ -1,10 +1,6 @@
-# Signals and node facts on a worker. Submit it through the dashboard tunnel:
-#   ray job submit --address http://127.0.0.1:8265 --working-dir tests/live/jobs -- python signals.py [MODE ...]
-# Modes (each prints JSON lines; it never prints a secret, only whether one is present):
-#   probe                    uid, Python, Ray version, secrets in os.environ (yes/no), PID 1, CapBnd, /tmp/rayvast modes
-#   nodes                    one line per worker: Ray node ID, CONTAINER_ID (the vast instance ID), public IP, node type
-#   signals <node id> [wait] 50 orphans, then SIGKILL, SIGQUIT, SIGUSR1, SIGUSR2, SIGCONT to PID 1; wait (s, default 120)
-#   sigterm <node id>        SIGTERM to PID 1 (prints t0 first)
+# Signals to PID 1 of a worker. Each mode prints JSON lines.
+#   signals.py signals <node id> <wait>   50 orphans, then SIGKILL, SIGQUIT, SIGUSR1, SIGUSR2, SIGCONT to PID 1; wait (s)
+#   signals.py sigterm <node id>          SIGTERM to PID 1 (prints t0 first)
 import json
 import os
 import signal
@@ -22,7 +18,7 @@ def pid1():
         cmdline = f.read().replace(b"\0", b" ").decode(errors="replace").strip()
     with open("/proc/1/stat") as f:
         start_ticks = f.read().rsplit(")", 1)[1].split()[19]  # field 22: start time; it changes only if PID 1 restarts
-    return {"pid1_cmdline": cmdline, "pid1_is_bootstrap": "bootstrap" in cmdline, "pid1_start_ticks": int(start_ticks)}
+    return {"pid1_cmdline": cmdline, "pid1_start_ticks": int(start_ticks)}
 
 
 def zombies_of_pid1():
@@ -36,30 +32,6 @@ def zombies_of_pid1():
         if fields[0] == "Z" and fields[1] == "1":
             count += 1
     return count
-
-
-@ray.remote(num_cpus=1)
-def probe():
-    status = dict(line.split(":\t", 1) for line in Path("/proc/self/status").read_text().splitlines() if ":\t" in line)
-    cap_bnd = int(status["CapBnd"].strip(), 16)
-    modes = {name: oct(os.stat(f"/tmp/rayvast/{name}").st_mode & 0o777) for name in sorted(os.listdir("/tmp/rayvast"))} \
-        if os.path.isdir("/tmp/rayvast") else None
-    return {
-        "uid": os.getuid(), "sys_executable": sys.executable, "ray_version": ray.__version__,
-        "CONTAINER_API_KEY_in_environ": "CONTAINER_API_KEY" in os.environ,
-        "RAYVAST_JOIN_TOKEN_in_environ": "RAYVAST_JOIN_TOKEN" in os.environ,
-        **pid1(), "CapBnd": status["CapBnd"].strip(),
-        "cap_net_admin_bnd": bool(cap_bnd >> 12 & 1), "cap_net_raw_bnd": bool(cap_bnd >> 13 & 1),
-        "rayvast_dir_mode": oct(os.stat("/tmp/rayvast").st_mode & 0o777) if modes is not None else None,
-        "rayvast_file_modes": modes,
-        "container_id": os.environ.get("CONTAINER_ID"),
-    }
-
-
-@ray.remote(num_cpus=1)
-def describe():
-    return {"node_id": ray.get_runtime_context().get_node_id(), "container_id": os.environ.get("CONTAINER_ID"),
-            "public_ip": os.environ.get("PUBLIC_IPADDR"), "node_type": os.environ.get("RAY_NODE_TYPE_NAME")}
 
 
 @ray.remote(num_cpus=1)
@@ -98,21 +70,14 @@ def send_sigterm():
 
 
 ray.init()
-mode = sys.argv[1] if len(sys.argv) > 1 else "probe"
-on = lambda node_id: NodeAffinitySchedulingStrategy(node_id, soft=False)
-if mode == "probe":
-    print(json.dumps(ray.get(probe.remote())), flush=True)
-elif mode == "nodes":
-    workers = [n for n in ray.nodes() if n["Alive"] and n["Resources"].get("CPU", 0) > 0]
-    for n in workers:
-        print(json.dumps(ray.get(describe.options(scheduling_strategy=on(n["NodeID"])).remote())), flush=True)
-elif mode == "signals":
-    wait_s = float(sys.argv[3]) if len(sys.argv) > 3 else 120
-    print(json.dumps(ray.get(send_signals.options(scheduling_strategy=on(sys.argv[2])).remote(wait_s))), flush=True)
+mode = sys.argv[1]
+on_node = NodeAffinitySchedulingStrategy(sys.argv[2], soft=False)
+if mode == "signals":
+    print(json.dumps(ray.get(send_signals.options(scheduling_strategy=on_node).remote(float(sys.argv[3])))), flush=True)
 elif mode == "sigterm":
     print(json.dumps({"t0": time.time(), "t0_utc": time.strftime("%FT%TZ", time.gmtime())}), flush=True)
     try:
-        print(json.dumps(ray.get(send_sigterm.options(scheduling_strategy=on(sys.argv[2])).remote(), timeout=60)), flush=True)
+        print(json.dumps(ray.get(send_sigterm.options(scheduling_strategy=on_node).remote(), timeout=60)), flush=True)
     except Exception as e:  # the worker can be gone before the answer comes back
         print(json.dumps({"task_error": type(e).__name__}), flush=True)
 else:

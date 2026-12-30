@@ -26,13 +26,10 @@ SHAPE_TIMEOUT_S = 2400  # a GPU image pull can take 10 min; a failed candidate i
 DATE8 = time.strftime("%Y%m%d", time.gmtime())
 
 
-def host_facts(row, machine_id):
+def host_facts(row):
     """The facts of one host, from one NODE_FACTS row (jobs/node_facts.py): pids.max (None for "max" or no file),
-    the cgroup version, the Ray CPUs, whether the container has a process limit, the CPU quota in cores (cgroup v2
-    `cpu.max`, or v1 `cpu.cfs_quota_us` / `cpu.cfs_period_us`; None for no quota), the visible CPUs (the smaller of
-    `os.cpu_count()` and the affinity: the thread pools of Arrow, torch and gRPC size themselves by these) and the visible
-    CPUs per quota core (2 decimals), and the cores: the smaller of the visible CPUs and the quota, as the head counts them
-    for its 90% CPU rule."""
+    the cgroup version, the Ray CPUs and the CPU quota in cores (cgroup v2 `cpu.max`, or v1 `cpu.cfs_quota_us` /
+    `cpu.cfs_period_us`; None for no quota)."""
     value = row.get("pids.max")
     pids_max = int(value) if value and value.isdigit() else None
     raw = row.get("cpu_quota") or {}
@@ -41,12 +38,7 @@ def host_facts(row, machine_id):
     else:
         limit, period = raw.get("cpu.cfs_quota_us"), raw.get("cpu.cfs_period_us")
     quota = round(int(limit) / int(period), 2) if limit and period and limit.lstrip("-").isdigit() and int(limit) > 0 and int(period) > 0 else None
-    counts = [n for n in (row.get("cpu_count"), row.get("affinity")) if n]
-    visible = min(counts) if counts else None
-    return {"machine_id": machine_id, "pids_max": pids_max, "cgroup": row.get("cgroup"), "cpus": int(row["ray_cpus"]),
-            "limited": pids_max is not None, "quota": quota, "visible_cpus": visible,
-            "visible_per_quota": round(visible / quota, 2) if visible and quota else None,
-            "cores": min(visible, quota) if visible and quota else visible}
+    return {"machine_id": row.get("machine_id"), "pids_max": pids_max, "cgroup": row.get("cgroup"), "cpus": int(row["ray_cpus"]), "quota": quota}
 
 
 def expected_limits(row):
@@ -54,7 +46,7 @@ def expected_limits(row):
     product's own formula (ray_vast.worker.bootstrap.worker_ports_and_soft_limit) on the Ray CPUs, pids.max and
     mapped identity ports."""
     from ray_vast.worker.bootstrap import worker_ports_and_soft_limit
-    facts = host_facts(row, row.get("machine_id"))
+    facts = host_facts(row)
     return worker_ports_and_soft_limit(facts["cpus"], facts["pids_max"], row["identity_ports"])
 
 
@@ -157,7 +149,7 @@ class LibrariesCluster(Cluster):
         config["cluster_name"] = f"{config['cluster_name']}-{host}-{suffix}"
         config["available_node_types"] = {name: t for name, t in config["available_node_types"].items() if name in ("head", host)}
         super().__init__(run, config, group_dir, home, kept)
-        self.host = self.kind = host
+        self.host = host
         self._s3 = None
 
     def wait_shape(self, shape, timeout=SHAPE_TIMEOUT_S):
@@ -183,7 +175,7 @@ class LibrariesCluster(Cluster):
 
     def keep_one_worker(self, record):
         """Before the final `down`: one worker runs, so `down` must destroy it (min_workers 1 replaces a worker that ended)."""
-        shape = {self.kind: 1}
+        shape = {self.host: 1}
         try:
             record.data("shape_wait_s", self.wait_shape(shape, timeout=1200) if self.shape == shape else self.ensure_shape(shape))
         except TimeoutError as e:

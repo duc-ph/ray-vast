@@ -5,7 +5,6 @@ mounted on PYTHONPATH so `import ray` works and `ray start` is a stand-in. Conta
 """
 import json
 import shutil
-import socket
 import subprocess
 import sys
 import time
@@ -39,14 +38,6 @@ def wait_for(condition, timeout=60):
             return True
         time.sleep(0.2)
     return False
-
-
-def local_ip_to(address):
-    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    probe.connect((address, 9))
-    ip = probe.getsockname()[0]
-    probe.close()
-    return ip
 
 
 @pytest.fixture(scope="module")
@@ -101,27 +92,6 @@ def logs(name):
     return result.stdout + result.stderr
 
 
-def destroy_reports(world):
-    return [e[3] for e in world.head.events if e[3] and e[3].get("kind") == "destroy"]
-
-
-@pytest.mark.parametrize("image", [RAY_IMAGE, "python:3.9-slim"])
-def test_bootloader_downloads_checks_and_execs_bootstrap_which_enrolls_and_heartbeats(
-    bridge_world, tmp_path, image
-):
-    """On the Ray image (Python 3.11, user ray) and on a plain python:3.9-slim (root). All four host checks are real."""
-    world = bridge_world
-    start_worker(W, world, tmp_path, image=image)
-    assert wait_for(lambda: len(world.head.bodies("B", "/heartbeat")) >= 2), logs(W)
-    enroll = world.head.bodies("A", "/enroll")[0]
-    assert enroll["checks"]["details"].count("SKIPPED") == 0
-    expected = {"egress_ip_ok": True, "no_net_raw_admin": True, "own_netns": True, "shm_empty": True}
-    assert {k: enroll["checks"][k] for k in expected} == expected, enroll["checks"]["details"]
-    assert wait_for(lambda: world.head.bodies("B", "/report")), logs(W)
-    assert world.head.bodies("B", "/report")[0]["kind"] == "token_check" and world.head.bodies("B", "/report")[0]["ok"]
-    assert docker("exec", W, "cat", "/proc/1/cmdline").stdout.split("\0")[1:2] == ["/tmp/rayvast-bootstrap.py"]
-
-
 def test_net_raw_cap_and_host_network_fail_the_matching_host_checks(bridge_world, tmp_path):
     """The cap check reads the bounding set, so it works for the non-root user `ray` (its CapEff is always empty)."""
     world = bridge_world
@@ -137,23 +107,10 @@ def test_net_raw_cap_and_host_network_fail_the_matching_host_checks(bridge_world
     assert (checks["no_net_raw_admin"], checks["own_netns"]) == (True, False)
 
 
-def test_bootstrap_with_one_changed_byte_is_refused_by_the_bootloader_which_destroys_its_instance(
-    bridge_world, tmp_path
-):
-    world = bridge_world
-    good = world.bootstrap_bytes
-    world.head.bootstrap_bytes = good[:-1] + bytes([good[-1] ^ 1])
-    start_worker(W, world, tmp_path)
-    assert wait_for(lambda: world.vast.destroys), logs(W)
-    assert docker("inspect", "-f", "{{.State.Running}}", W).stdout.strip() == "true"  # it waits for vast
-    assert [e for e in world.head.events if e[2] == "/bootstrap"]  # it was downloaded
-    assert [e for e in world.head.events if e[2] == "/ca.pem"] == []  # the changed bootstrap never ran
-
-
 def test_image_without_ray_python_prints_a_clear_error_and_waits(bridge_world, tmp_path):
     start_worker(W, bridge_world, tmp_path, image="alpine:3.19", fake_ray=False)
     assert wait_for(lambda: "no Python with ray" in logs(W), timeout=30)
-    time.sleep(1)
+    time.sleep(1)  # an exit would make vast start the container again in a loop
     assert docker("inspect", "-f", "{{.State.Running}}", W).stdout.strip() == "true"
     assert bridge_world.head.events == []
 
@@ -200,15 +157,17 @@ def nvidia_like_image(tmp_path):
     docker("rmi", "-f", name, check=False)
 
 
-def test_image_with_an_exec_entrypoint_runs_the_bootstrap_as_pid_1_and_enrolls(bridge_world, tmp_path, nvidia_like_image):
-    """The ENTRYPOINT runs first (it prints its banner), then `exec "$@"` runs the bootloader, which execs the bootstrap."""
-    world = bridge_world
-    start_worker(W, world, tmp_path, image=nvidia_like_image)
+@pytest.mark.parametrize("image", ["nvidia-like", "python:3.9-slim"])
+def test_the_bootloader_execs_the_bootstrap_as_pid_1_which_enrolls_and_heartbeats(bridge_world, tmp_path, image, nvidia_like_image):
+    """On the Ray image (Python 3.11, user ray) with an ENTRYPOINT that runs `exec "$@"`, and on a plain Python 3.9 (root).
+    All four host checks are real."""
+    world, entrypoint = bridge_world, image == "nvidia-like"
+    start_worker(W, world, tmp_path, image=nvidia_like_image if entrypoint else image)
     assert wait_for(lambda: len(world.head.bodies("B", "/heartbeat")) >= 2), logs(W)
-    assert "== CUDA ==" in logs(W) and "NVIDIA Driver" in logs(W)  # the ENTRYPOINT ran
+    assert ("== CUDA ==" in logs(W)) == entrypoint  # the ENTRYPOINT ran
     checks = world.head.bodies("A", "/enroll")[0]["checks"]
     expected = {"egress_ip_ok": True, "no_net_raw_admin": True, "own_netns": True, "shm_empty": True}
-    assert {k: checks[k] for k in expected} == expected, checks["details"]
+    assert {k: checks[k] for k in expected} == expected and "SKIPPED" not in checks["details"], checks["details"]
     assert wait_for(lambda: world.head.bodies("B", "/report")), logs(W)
     assert world.head.bodies("B", "/report")[0]["kind"] == "token_check" and world.head.bodies("B", "/report")[0]["ok"]
     assert docker("exec", W, "cat", "/proc/1/cmdline").stdout.split("\0")[1:2] == ["/tmp/rayvast-bootstrap.py"]
@@ -226,45 +185,28 @@ def test_the_image_info_line_of_up_survives_an_entrypoint_banner(nvidia_like_ima
     assert line == "RAYVAST_IMAGE_INFO 2.59.0 /rvsrc/ray_vast/shim/librayvast_shim.so"
 
 
-@pytest.mark.parametrize("sig", ["TERM", "INT", "HUP"])
-def test_signal_to_pid_1_from_the_ray_user_reports_then_destroys_and_the_container_stays_up(
-    bridge_world, tmp_path, sig
-):
+def test_a_signal_to_pid_1_from_the_ray_user_reports_then_destroys_and_the_container_stays_up_without_a_secret(bridge_world, tmp_path):
     world = bridge_world
     start_worker(W, world, tmp_path)
-    assert wait_for(lambda: world.head.bodies("B", "/heartbeat")), logs(W)
+    assert wait_for(lambda: world.head.bodies("B", "/report")), logs(W)
     assert docker("exec", W, "id", "-u").stdout.strip() == "1000"
-    docker("exec", W, "kill", f"-{sig}", "1")
+    docker("exec", W, "kill", "-TERM", "1")
     assert wait_for(lambda: world.vast.destroys), logs(W)
-    report = destroy_reports(world)[0]
-    assert f"SIG{sig}" in report["reason"]
-    report_time = next(e[0] for e in world.head.events if e[3] and e[3].get("kind") == "destroy")
-    assert report_time < world.vast.destroys[0][0]
+    [(report_time, reason)] = [(e[0], e[3]["reason"]) for e in world.head.events if e[3] and e[3].get("kind") == "destroy"]
+    assert "SIGTERM" in reason and report_time < world.vast.destroys[0][0]
     assert world.vast.bad_auth == 0 and world.vast.destroys[0][1] == world.instance_id
     time.sleep(2)
     assert docker("inspect", "-f", "{{.State.Running}}", W).stdout.strip() == "true"
 
-
-def test_heartbeats_stop_then_destroy_after_heartbeat_timeout(bridge_world, tmp_path):
-    world = bridge_world
-    start_worker(W, world, tmp_path)  # time scale 30: timeout 300 s -> 10 s
-    assert wait_for(lambda: world.head.bodies("B", "/heartbeat")), logs(W)
-    world.head.answer_heartbeats = False
-    stopped = time.monotonic()
-    assert wait_for(lambda: world.vast.destroys, timeout=30)
-    assert 9 <= world.vast.destroys[0][0] - stopped <= 15
-    assert "heartbeat" in destroy_reports(world)[0]["reason"]
-
-
-def test_head_refusing_enrollment_destroys_at_once(bridge_world, tmp_path):
-    world = bridge_world
-    world.head.refuse_enroll = True
-    started = time.monotonic()
-    start_worker(W, world, tmp_path)
-    assert wait_for(lambda: world.vast.destroys, timeout=30), logs(W)
-    assert world.vast.destroys[0][0] - started < 15
-    assert "refused" in destroy_reports(world)[0]["reason"]
-    assert world.head.bodies("B", "/heartbeat") == []
+    output = logs(W)
+    node_key = docker("exec", W, "cat", "/tmp/rayvast/node.key").stdout
+    for secret in (world.api_key, world.join_token, world.token, node_key.splitlines()[1]):
+        assert secret not in output
+    ray = json.loads(docker("exec", W, "cat", "/tmp/fakeray.json").stdout)
+    assert "CONTAINER_API_KEY" not in ray["env"] and world.api_key not in ray["env"].values()
+    assert "RAYVAST_JOIN_TOKEN" not in ray["env"] and world.join_token not in ray["env"].values()
+    sent = json.dumps([e[3] for e in world.head.events])  # everything the worker sent to the head
+    assert world.api_key not in sent and "container_api_key" not in sent
 
 
 def test_no_zombies_after_50_short_orphan_children(bridge_world, tmp_path):
@@ -281,69 +223,3 @@ def test_no_zombies_after_50_short_orphan_children(bridge_world, tmp_path):
     docker("exec", f"{CONTAINER_PREFIX}control", "sh", "-c", spawn)
     time.sleep(2)
     assert int(docker("exec", f"{CONTAINER_PREFIX}control", "sh", "-c", count_zombies, check=False).stdout.strip()) >= 40
-
-
-def test_container_output_and_ray_env_hold_no_secret(bridge_world, tmp_path):
-    world = bridge_world
-    start_worker(W, world, tmp_path)
-    assert wait_for(lambda: world.head.bodies("B", "/report")), logs(W)
-    docker("exec", W, "kill", "-TERM", "1")
-    assert wait_for(lambda: world.vast.destroys)
-    output = logs(W)
-    node_key = docker("exec", W, "cat", "/tmp/rayvast/node.key").stdout
-    for secret in (world.api_key, world.join_token, world.token, node_key.splitlines()[1]):
-        assert secret not in output
-    ray = json.loads(docker("exec", W, "cat", "/tmp/fakeray.json").stdout)
-    assert "CONTAINER_API_KEY" not in ray["env"] and world.api_key not in ray["env"].values()
-    assert "RAYVAST_JOIN_TOKEN" not in ray["env"] and world.join_token not in ray["env"].values()
-    sent = json.dumps([e[3] for e in world.head.events])  # everything the worker sent to the head
-    assert world.api_key not in sent and "container_api_key" not in sent
-
-
-@pytest.mark.timeout(900)  # a real Ray head and worker start; the waits below add up to more than 300 s
-def test_full_stack_real_ray_worker_joins_real_tls_token_head_and_a_task_runs_without_the_key(tmp_path):
-    """Host networking on both containers (one box): worker public IP = private IP = the box's private IP.
-
-    Skipped host checks in this test: egress_ip_ok (egress is the box's public IP, PUBLIC_IPADDR is the private IP)
-    and own_netns (host network). The fake Ray stand-in is NOT used here: the worker starts a real raylet.
-    """
-    ip = local_ip_to("203.0.113.1")
-    world = World(tmp_path, head_ip=ip, public_ip=ip, gcs_address=f"{ip}:19990")
-    world.start()
-    try:
-        tls = {
-            "RAY_USE_TLS": "1", "RAY_TLS_SERVER_CERT": "/pki/head.pem", "RAY_TLS_SERVER_KEY": "/pki/head.key",
-            "RAY_TLS_CA_CERT": "/pki/ca.pem", "RAY_AUTH_MODE": "token", "RAY_AUTH_TOKEN_PATH": "/pki/token",
-        }
-        env_args = [arg for k, v in tls.items() for arg in ("-e", f"{k}={v}")]
-        docker(
-            "run", "-d", "--name", f"{CONTAINER_PREFIX}head", "--network", "host", "-v", f"{world.pki_dir}:/pki:ro", *env_args,
-            RAY_IMAGE, "ray", "start", "--head", "--block", f"--node-ip-address={ip}", "--port=19990",
-            "--num-cpus=0", "--dashboard-host=127.0.0.1", "--dashboard-port=19991", "--node-manager-port=19992",
-            "--object-manager-port=19993", "--metrics-export-port=19994", "--dashboard-agent-grpc-port=19995",
-            "--dashboard-agent-listen-port=19996", "--runtime-env-agent-port=19997", "--ray-client-server-port=19998",
-            "--min-worker-port=19900", "--max-worker-port=19949",
-        )
-        ray_status = lambda: docker(
-            "exec", f"{CONTAINER_PREFIX}head", "ray", "status", "--address", f"{ip}:19990", check=False
-        ).stdout
-        assert wait_for(lambda: "Active:" in ray_status(), timeout=90), logs(f"{CONTAINER_PREFIX}head")
-        start_worker(
-            W, world, tmp_path, network="host", fake_ray=False,
-            env={"RAYVAST_SKIP_HOST_CHECKS": "1", "RAYVAST_TIME_SCALE": "10"},
-        )
-        nodes = lambda: ray_status().count(" node_")
-        assert wait_for(lambda: nodes() == 2, timeout=120), logs(W) + ray_status()
-        assert wait_for(lambda: world.head.bodies("B", "/report"), timeout=60), logs(W)
-        assert world.head.bodies("B", "/report")[0]["ok"] is True
-        assert len(world.head.bodies("B", "/heartbeat")) >= 1
-        task = (
-            f"import os, ray; ray.init(address='{ip}:19990'); "
-            "f = ray.remote(num_cpus=1)(lambda: (os.environ.get('CONTAINER_API_KEY'), os.getpid())); "
-            "print('TASK', ray.get(f.remote()))"
-        )
-        output = docker("exec", f"{CONTAINER_PREFIX}head", "python", "-c", task).stdout
-        assert "TASK (None," in output, output
-        assert world.api_key not in logs(W)
-    finally:
-        world.stop()

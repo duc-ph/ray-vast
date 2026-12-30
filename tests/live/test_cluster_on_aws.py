@@ -22,7 +22,6 @@ from liverun import assert_ours, wait_until
 
 REGION = "us-west-2"
 BOUNDARY = "ray-vast-head-boundary"
-JOB_DIR = Path(__file__).parent / "jobs"
 
 
 def admin(service, region=REGION):

@@ -16,7 +16,7 @@ from ray_vast import pki
 
 class FakeHead:
     def __init__(self, pki_dir, head_ip, port_a, port_b, bootstrap_bytes, shim_path, *, gcs_address,
-                 expected_join_token=None, listen_host="0.0.0.0"):
+                 expected_join_token=None):
         """`pki_dir` holds ca.pem, ca.key, head.pem, head.key and token (from `pki.write_head_files`)."""
         self.pki_dir = Path(pki_dir)
         self.head_ip = head_ip
@@ -25,7 +25,6 @@ class FakeHead:
         self.shim_b64 = base64.b64encode(Path(shim_path).read_bytes()).decode()
         self.gcs_address = gcs_address
         self.expected_join_token = expected_join_token
-        self.listen_host = listen_host
         self.tls_dir = self.pki_dir  # where the TLS cert and key of the two ports come from
         self.served_ca = None  # bytes to serve at /ca.pem instead of the real CA cert
         self.trickle_bootstrap = False  # send /bootstrap at one byte per second
@@ -47,7 +46,7 @@ class FakeHead:
             if require_client_cert:
                 ctx.verify_mode = ssl.CERT_REQUIRED
                 ctx.load_verify_locations(self.pki_dir / "ca.pem")
-            server = http.server.ThreadingHTTPServer((self.listen_host, self.ports[name]), self._handler_class(name))
+            server = http.server.ThreadingHTTPServer(("0.0.0.0", self.ports[name]), self._handler_class(name))
             server.socket = ctx.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
             server.handle_error = lambda request, client_address: None  # failed client handshakes are expected
             server.daemon_threads = True

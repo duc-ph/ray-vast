@@ -95,7 +95,6 @@ class Cluster:
         (self.home / ".ray-vast").mkdir(parents=True, exist_ok=True)
         self.yaml = self.dir / "cluster.yaml"
         self.yaml.write_text(yaml.safe_dump(config, sort_keys=False))
-        self.profile = profile
         head = config["available_node_types"][config["head_node_type"]]["node_config"]
         self.region, self.head_instance_type = head["region"], head.get("instance_type", HEAD_INSTANCE_TYPE)
         aws_dir = Path.home() / ".aws"
@@ -112,15 +111,14 @@ class Cluster:
         run.register(self)
 
     # --- the CLI ---------------------------------------------------------------------------------------------------
-    def cli(self, *args, env=None, timeout=1800, log=True, input=None):
+    def cli(self, *args, env=None, timeout=1800, input=None):
         started = time.time()
         stdin = {"input": input} if input is not None else {"stdin": subprocess.DEVNULL}
         done = subprocess.run([*RAY_VAST, *map(str, args)], env={**self.env, **(env or {})}, capture_output=True, text=True,
                               timeout=timeout, **stdin, check=False)
-        if log:
-            with open(self.dir / "cli.log", "a") as f:
-                f.write(f"\n=== {time.strftime('%FT%TZ', time.gmtime(started))} ray-vast {' '.join(map(str, args))} "
-                        f"(exit {done.returncode}, {time.time() - started:.1f} s)\n{done.stdout}{done.stderr}")
+        with open(self.dir / "cli.log", "a") as f:
+            f.write(f"\n=== {time.strftime('%FT%TZ', time.gmtime(started))} ray-vast {' '.join(map(str, args))} "
+                    f"(exit {done.returncode}, {time.time() - started:.1f} s)\n{done.stdout}{done.stderr}")
         return done
 
     def up(self):
@@ -133,9 +131,9 @@ class Cluster:
         self.collect_token()
         return self
 
-    def down(self, *extra, env=None):
+    def down(self, env=None):
         """`down`. The result is `last_down` (liverun.end_cluster runs no second `down` after a clean one)."""
-        self.last_down = self.cli("down", self.yaml, *extra, env=env)
+        self.last_down = self.cli("down", self.yaml, env=env)
         return self.last_down
 
     @property

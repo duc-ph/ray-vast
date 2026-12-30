@@ -67,9 +67,9 @@ class World:
     """Ports (one reserved block in 20000-29999): head A and B, vast, and the 64 worker host ports. `identity_ports`:
     the number of identity ports that vast maps (the env has VAST_TCP_PORT_70000 up to this count)."""
 
-    def __init__(self, tmp_path, *, head_ip="127.0.0.1", public_ip="127.0.0.1", gcs_address=None,
+    def __init__(self, tmp_path, *, head_ip="127.0.0.1", public_ip="127.0.0.1",
                  api_key="FAKEKEY-vast-container-api-key", join_token="FAKEJOINTOKEN" + "ab" * 26, instance_id=424242,
-                 bootstrap_bytes=None, identity_ports=64):
+                 identity_ports=64):
         self.pki_dir = Path(tmp_path) / "pki"
         self.ca_pem, self.token = pki.write_head_files(self.pki_dir, head_ip)
         self.started = False
@@ -83,10 +83,10 @@ class World:
         self.port_base = block
         head_ports = block + 64
         self.vast_port = head_ports + 2
-        self.bootstrap_bytes = bootstrap_bytes if bootstrap_bytes is not None else BOOTSTRAP_PATH.read_bytes()
+        self.bootstrap_bytes = BOOTSTRAP_PATH.read_bytes()
         self.head = FakeHead(
             self.pki_dir, head_ip, head_ports, head_ports + 1, self.bootstrap_bytes, SHIM_PATH,
-            gcs_address=gcs_address or f"{head_ip}:6379", expected_join_token=join_token,
+            gcs_address=f"{head_ip}:6379", expected_join_token=join_token,
         )
         self.vast = FakeVast(self.vast_port, api_key)
 

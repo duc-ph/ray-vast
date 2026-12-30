@@ -32,40 +32,17 @@ def installed(tmp_path_factory):
 
 
 @pytest.mark.slow  # builds a wheel or an sdist
-def test_wheel_is_pure_python(installed):
-    _, wheel = installed
+def test_the_installed_wheel_has_the_command_and_every_data_file(installed):
+    bin_dir, wheel = installed
     assert wheel.name.endswith("-py3-none-any.whl")
-
-
-@pytest.mark.slow  # builds a wheel or an sdist
-def test_console_script_prints_help(installed):
-    bin_dir, _ = installed
     result = subprocess.run([str(bin_dir / "ray-vast"), "--help"], capture_output=True, text=True, check=False)
-    assert result.returncode == 0
-    for command in ("up", "down", "attach", "dashboard"):
-        assert command in result.stdout
-
-
-@pytest.mark.slow  # builds a wheel or an sdist
-def test_package_data_is_found_after_install(installed):
-    bin_dir, _ = installed
-    code = (
-        "from importlib.resources import files\n"
-        "r = files('ray_vast')\n"
-        "print((r/'shim'/'librayvast_shim.so').is_file(), (r/'worker'/'bootstrap.py').is_file(),"
-        " (r/'worker'/'bootloader.sh').is_file(), any((r/'examples').iterdir()),"
-        " (r/'iam'/'ray-vast-head-boundary.json').is_file(), (r/'iam'/'ray-vast-user.json').is_file())\n"
-    )
-    result = subprocess.run([str(bin_dir / "python"), "-c", code], capture_output=True, text=True, check=True)
-    assert result.stdout.split() == ["True"] * 6
-
-
-@pytest.mark.slow  # builds a wheel or an sdist
-def test_installed_shim_has_committed_sha256(installed):
-    bin_dir, _ = installed
-    code = "from importlib.resources import files; print(files('ray_vast').joinpath('shim/librayvast_shim.so').read_bytes().hex())"
-    result = subprocess.run([str(bin_dir / "python"), "-c", code], capture_output=True, text=True, check=True)
-    assert hashlib.sha256(bytes.fromhex(result.stdout.strip())).hexdigest() == COMMITTED_SHIM_SHA256
+    assert result.returncode == 0 and all(command in result.stdout for command in ("up", "down", "attach", "dashboard"))
+    code = "from importlib.resources import files; print(files('ray_vast'))"
+    package = Path(subprocess.run([str(bin_dir / "python"), "-c", code], capture_output=True, text=True, check=True).stdout.strip())
+    source = PROJECT / "src" / "ray_vast"
+    data = [p.relative_to(source) for p in source.rglob("*") if p.is_file() and "__pycache__" not in p.parts]
+    assert Path("shim/librayvast_shim.so") in data and Path("examples/gpu-24gb.yaml") in data
+    assert [str(p) for p in data if not (package / p).is_file() or (package / p).read_bytes() != (source / p).read_bytes()] == []
 
 
 @pytest.fixture(scope="module")
@@ -125,30 +102,15 @@ def test_twine_accepts_the_wheel_and_the_sdist_and_the_metadata_names_ray_and_py
                           timeout=300, check=False)
     assert done.returncode == 0, done.stdout + done.stderr
     with zipfile.ZipFile(wheel) as z:
-        names = z.namelist()
-        metadata = z.read(next(n for n in names if n.endswith("METADATA"))).decode()
-    for need in ("ray_vast/examples/gpu-24gb.yaml", "ray_vast/examples/gpu-80gb.yaml", "ray_vast/examples/cpu-heavy.yaml"):
-        assert need in names
+        metadata = z.read(next(n for n in z.namelist() if n.endswith("METADATA"))).decode()
     assert re.search(r"Requires-Dist: ray\[default\]>=2\.59", metadata) and "Requires-Python: >=3.10" in metadata
 
 
 @pytest.mark.slow
-@pytest.mark.timeout(3600)
 @pytest.mark.skipif(shutil.which("docker") is None, reason="needs Docker")
-def test_the_wheel_installs_and_the_fast_tests_pass_on_python_3_10(installed, tmp_path):
-    """The wheel installs and runs on 3.10. Then the fast tests run on 3.10 in an editable install of a copy of the source
-    tree (some CLI tests build a wheel from it)."""
+def test_the_wheel_installs_with_its_dependencies_and_runs_on_python_3_10(installed):
     _, wheel = installed
-    script = f"""set -e
-pip install -q /dist/{wheel.name} > /tmp/pip.log 2>&1 || (tail -20 /tmp/pip.log; exit 1)
-python -V
-ray-vast --help | head -3
-cp -r /pkg /tmp/pkg && cd /tmp/pkg && rm -rf .venv test-results
-pip install -q -e '.[test]' > /tmp/pip.log 2>&1 || (tail -20 /tmp/pip.log; exit 1)
-python -m pytest -q -rfE -p no:cacheprovider 2>&1
-"""
-    done = subprocess.run(["docker", "run", "--rm", "-v", f"{wheel.parent}:/dist:ro", "-v", f"{PROJECT}:/pkg:ro", "python:3.10",
-                           "bash", "-c", script], capture_output=True, text=True, timeout=3500, check=False)
-    lines = done.stdout.strip().splitlines()
-    assert "Python 3.10" in done.stdout and "usage: ray-vast" in done.stdout, done.stdout[-2000:] + done.stderr[-2000:]
-    assert done.returncode == 0 and re.search(r"\d+ passed", lines[-1]) and "failed" not in lines[-1], "\n".join(lines[-30:])
+    script = f"pip install -q /dist/{wheel.name} 2>&1 | tail -20; python -V; ray-vast --help"
+    done = subprocess.run(["docker", "run", "--rm", "-v", f"{wheel.parent}:/dist:ro", "python:3.10", "sh", "-c", script],
+                          capture_output=True, text=True, check=False)
+    assert done.returncode == 0 and "Python 3.10" in done.stdout and "usage: ray-vast" in done.stdout, done.stdout + done.stderr

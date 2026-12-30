@@ -2,6 +2,7 @@
 # It differs from tests/live/jobs/network_battery.py in one way: it keys nodes by node ID, not by IP, because every node here has the box IP.
 # Usage: python battery_subset.py <number of worker nodes>. Prints one line: BATTERY_JSON {...}
 import json
+import os
 import subprocess
 import sys
 
@@ -21,14 +22,15 @@ result = {"workers": len(workers), "cpus": sorted(n["Resources"].get("CPU", 0) f
 
 @ray.remote(num_cpus=1)
 def where():
-    return ray.get_runtime_context().get_node_id()
+    return ray.get_runtime_context().get_node_id(), sorted({"CONTAINER_API_KEY", "RAYVAST_JOIN_TOKEN"} & set(os.environ))
 
 
 # One task in each bundle of the STRICT_SPREAD group, so on each worker. Ray's "SPREAD" is only a best effort: the owner
 # reuses a granted worker lease for the next queued tasks, so 40 short tasks could all run on one node.
 ran_on = ray.get([where.options(scheduling_strategy=PlacementGroupSchedulingStrategy(pg, placement_group_bundle_index=i))
                   .remote() for i in range(n_workers)], timeout=300)
-result["tasks_on_nodes"] = len(set(ran_on) & set(workers))
+result["tasks_on_nodes"] = len({node for node, _ in ran_on} & set(workers))
+result["secrets_in_tasks"] = [name for _, names in ran_on for name in names]
 
 
 @ray.remote(num_cpus=1)

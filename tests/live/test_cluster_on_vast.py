@@ -16,7 +16,7 @@ from cluster import ADMIN_PROFILE, JOBS
 from libraries_setup import expected_limits, host_facts
 from livejob import workdir
 from liverun import wait_until
-from window import phase
+from ray_vast.provider import PENDING_STATUSES
 
 
 def worker_rules(cluster):
@@ -138,7 +138,7 @@ def test_each_worker_has_the_documented_limits_and_no_secret_in_its_environment(
         record.check(f"{cid}: /tmp/rayvast 700, files 600 or 644 for certs", n["rayvast_dir_mode"] == "0o700" and
              all(m == "0o600" for f, m in n["rayvast_file_modes"].items() if f in ("node.key", "token")), n["rayvast_file_modes"])
         record.check(f"{cid}: CapBnd without NET_RAW and NET_ADMIN", not n["cap_net_raw_bnd"] and not n["cap_net_admin_bnd"], "")
-        quota = host_facts(n, n.get("machine_id"))["quota"]  # cores; the job gives the raw cgroup files
+        quota = host_facts(n)["quota"]  # cores; the job gives the raw cgroup files
         record.data(f"host_{cid}", {k: n.get(k) for k in ("pids.max", "cgroup", "cpu_quota", "affinity", "ray_cpus", "ports", "ray_env",
                                                           "worker_threads", "cpu_count")})
         declared = lifecycle.config["available_node_types"][n["node_type"]]["resources"]["CPU"]
@@ -268,7 +268,7 @@ def test_head_loss_makes_every_instance_destroy_itself_then_down_without_a_vast_
 
     def enrolled_and_loading():  # (the enrolled instances, the pending candidates that are not enrolled)
         enrolled = {e.instance for e in w.events("enrolled")}
-        return enrolled, [i for i in w.vast_now() if i["id"] not in enrolled and phase(i.get("actual_status")) == "pending"]
+        return enrolled, [i for i in w.vast_now() if i["id"] not in enrolled and i.get("actual_status") in PENDING_STATUSES - {"running"}]
 
     ready = wait_until(enrolled_and_loading, 1800, done=lambda seen: seen[0] and seen[1], poll_s=5)
     t_stop = None

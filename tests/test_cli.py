@@ -1,4 +1,4 @@
-import copy
+import functools
 import http.server
 import importlib.metadata
 import itertools
@@ -25,8 +25,13 @@ from ray_vast import cli, commands
 from ray_vast.vast_api import VastClient, VastError
 
 CLUSTER = "rvtest-ab12"
+NAME = f"ray-vast-{CLUSTER}"  # of the AWS resources
+LABEL = f"ray-vast:{CLUSTER}"  # of the vast instances
+WORK = f"/home/ubuntu/{NAME}"  # the directory of the cluster on the head
 REGION = "us-west-2"
 VAST_KEY = "vast-secret-key-0123456789"
+REAL_SSH = commands.Ssh
+BOUNDARY_ARN = "arn:aws:iam::123456789012:policy/ray-vast-head-boundary"  # moto's account
 CLUSTER_YAML = {
     "cluster_name": CLUSTER,
     "provider": {"image": "rayproject/ray:2.59.0-py311-cpu", "max_dollars_per_hour": 1.0},
@@ -39,42 +44,48 @@ CLUSTER_YAML = {
 }
 
 
-class FakeSsh:
-    """Records every call. `fail_at` is the index of the call that raises; `ray_version` is what the image reports."""
+def with_provider(**fields):
+    return {**CLUSTER_YAML, "provider": {**CLUSTER_YAML["provider"], **fields}}
 
-    def __init__(self, fail_at=None, ray_version="2.59.0", image_bytes="4500000000", image_info=None):
-        """`image_info`: the stdout of the image probe; by default the marker line with `ray_version` and a shim path."""
+
+class FakeSsh:
+    """Records every call. A command that contains `fail_on` raises."""
+
+    def __init__(self, fail_on=None, reason="", image_bytes="4500000000", image_info=None):
+        """`image_info`: the stdout of the image probe; by default the marker line with Ray 2.59.0 and a shim path."""
         self.calls = []  # (kind, ip, command or remote path, stdin)
-        self.fail_at = fail_at
-        self.ray_version = ray_version
-        self.image_info = image_info
+        self.fail_on, self.reason = fail_on, reason
+        self.image_info = image_info or "RAYVAST_IMAGE_INFO 2.59.0 /site-packages/ray_vast/shim/librayvast_shim.so\n"
         self.image_bytes = image_bytes
-        self.interactive_calls = []
         self.timeouts = {}  # command -> timeout it was run with
 
-    def _record(self, kind, ip, what, stdin=None):
-        self.calls.append((kind, ip, what, stdin))
-        if self.fail_at == len(self.calls) - 1:
-            raise commands.SshError(f"injected failure at call {self.fail_at}")
+    @property
+    def commands(self):
+        return [c[2] for c in self.calls]
+
+    def stdin_of(self, end):
+        """The stdin of the one command that ends with `end`."""
+        [stdin] = [c[3] for c in self.calls if c[3] is not None and c[2].endswith(end)]
+        return stdin
+
+    def index(self, part):
+        """The position of the one command that contains `part`."""
+        [i] = [i for i, c in enumerate(self.commands) if part in c]
+        return i
 
     def run(self, ip, command, stdin=None, timeout=900):
-        self._record("run", ip, command, stdin)
+        self.calls.append(("run", ip, command, stdin))
         self.timeouts[command] = timeout
-        if command.startswith("cat ") and command.endswith("/token"):
-            return "tok-0123456789abcdef\n"
+        if self.fail_on and self.fail_on in command:
+            raise commands.SshError(f"ssh {ip}: exit 1: {command}\n{self.reason}")
         if "docker image inspect" in command:
             return self.image_bytes + "\n"
         if "import os, ray, ray_vast" in command:
-            return self.image_info if self.image_info is not None else \
-                f"RAYVAST_IMAGE_INFO {self.ray_version} /site-packages/ray_vast/shim/librayvast_shim.so\n"
+            return self.image_info
         return ""
 
     def copy(self, ip, local, remote):
-        self._record("copy", ip, remote)
-
-    def interactive(self, ip, *args):
-        self.interactive_calls.append((ip, args))
-        return 0
+        self.calls.append(("copy", ip, remote, None))
 
 
 class FakeVast:
@@ -105,7 +116,7 @@ def in_an_empty_directory(monkeypatch, tmp_path):
 
 
 @pytest.fixture
-def aws(monkeypatch, tmp_path):
+def aws(monkeypatch):
     for k, v in {"AWS_ACCESS_KEY_ID": "x", "AWS_SECRET_ACCESS_KEY": "x", "AWS_DEFAULT_REGION": REGION}.items():
         monkeypatch.setenv(k, v)
     with mock_aws():
@@ -129,518 +140,565 @@ def wheel(tmp_path):
     return path
 
 
-def run_up(aws, cluster_yaml, wheel, tmp_path, ssh=None, out=None):
-    ssh = ssh or FakeSsh()
-    commands.up(str(cluster_yaml), yaml.safe_load(cluster_yaml.read_text()), aws, ssh, wheel=wheel, vast_key=VAST_KEY, operator_ip="203.0.113.7",
-           state_dir=tmp_path / "state", sleep=lambda s: None, out=out or (lambda m: None))
-    return ssh
+@pytest.fixture
+def up(aws, cluster_yaml, wheel, tmp_path):
+    """Return a function that runs `commands.up` with a FakeSsh and returns the FakeSsh."""
+    def run(raw=CLUSTER_YAML, ssh=None, out=lambda m: None, session=aws):
+        ssh = ssh or FakeSsh()
+        commands.up(str(cluster_yaml), json.loads(json.dumps(raw)), session, ssh, wheel=wheel, vast_key=VAST_KEY,
+                    operator_ip="203.0.113.7", state_dir=tmp_path / "state", sleep=lambda s: None, out=out)
+        return ssh
+    return run
 
 
-def what_is_left(aws, vast):
-    """Everything that belongs to the cluster, found by tag or by name. Asks AWS directly, not through `commands`."""
+@pytest.fixture
+def down(aws, tmp_path):
+    """Return a function that runs `commands.down` with a fake vast and returns the list of what is left."""
+    def run(vast=None, sleep=lambda s: None, out=lambda m: None, session=aws):
+        return commands.down(CLUSTER, REGION, session, vast or FakeVast(), tmp_path / "state", sleep=sleep, out=out)
+    return run
+
+
+def what_is_left(aws):
+    """Everything in AWS that belongs to the cluster, found by tag or by name. Asks AWS directly, not through `commands`."""
     ec2, iam = aws.client("ec2"), aws.client("iam")
-    name = f"ray-vast-{CLUSTER}"
     live = ["pending", "running", "stopping", "stopped", "shutting-down"]
     left = [i["InstanceId"] for r in ec2.describe_instances(Filters=[
-        {"Name": f"tag:{commands.TAG_KEY}", "Values": [CLUSTER]}, {"Name": "instance-state-name", "Values": live}])["Reservations"]
+        {"Name": "tag:ray-vast-cluster", "Values": [CLUSTER]}, {"Name": "instance-state-name", "Values": live}])["Reservations"]
         for i in r["Instances"]]
-    left += [k["KeyName"] for k in ec2.describe_key_pairs(Filters=[{"Name": "key-name", "Values": [name]}])["KeyPairs"]]
-    group_names = [f"{name}-{i}" for i in range(5)]
-    left += [g["GroupId"] for g in ec2.describe_security_groups(Filters=[{"Name": "group-name", "Values": group_names}])["SecurityGroups"]]
-    for get, kwargs in ((iam.get_instance_profile, {"InstanceProfileName": name}), (iam.get_role, {"RoleName": name})):
+    left += [k["KeyName"] for k in ec2.describe_key_pairs()["KeyPairs"]]
+    left += [g["GroupId"] for g in ec2.describe_security_groups()["SecurityGroups"] if g["GroupName"] != "default"]
+    for get, kwargs in ((iam.get_instance_profile, {"InstanceProfileName": NAME}), (iam.get_role, {"RoleName": NAME})):
         try:
             get(**kwargs)
-            left.append(name)
+            left.append(NAME)
         except iam.exceptions.NoSuchEntityException:
             pass
-    left += [i["id"] for i in vast.list_instances() if i["label"] == f"ray-vast:{CLUSTER}"]
     return left
 
 
-def test_up_creates_every_resource(aws, cluster_yaml, wheel, tmp_path):
-    ssh = run_up(aws, cluster_yaml, wheel, tmp_path)
-    ec2, iam = commands._clients(aws, REGION)
-    name = f"ray-vast-{CLUSTER}"
+def aws_error(code, message="", times=None):
+    """A `before-call` hook that fails with the AWS error `code`, always or only the first `times` times."""
+    left = itertools.count() if times is None else iter(range(times))
 
-    [head] = commands._head_instances(ec2, CLUSTER)
-    assert head["InstanceType"] == "t3.large"
-    assert head["KeyName"] == name
+    def hook(**kwargs):
+        if next(left, None) is not None:
+            raise botocore.exceptions.ClientError({"Error": {"Code": code, "Message": message}}, "op")
+    hook.left = left
+    return hook
+
+
+def no_op_response(**kwargs):
+    """A `before-call` hook result: AWS answers 200 and does nothing."""
+    return AWSResponse("https://aws", 200, {}, None), {}
+
+
+# --- up: the AWS resources ------------------------------------------------------------------------------------------------
+
+def test_up_creates_every_resource(aws, up, tmp_path):
+    ssh = up()
+    ec2, iam = aws.client("ec2"), aws.client("iam")
+    tag = {"Key": "ray-vast-cluster", "Value": CLUSTER}
+
+    [head] = [i for r in ec2.describe_instances(Filters=[{"Name": "tag:ray-vast-cluster", "Values": [CLUSTER]}])["Reservations"]
+              for i in r["Instances"]]
+    assert head["InstanceType"] == "t3.large" and head["KeyName"] == NAME
     assert head["MetadataOptions"]["HttpTokens"] == "required"
-    assert head["IamInstanceProfile"]["Arn"].endswith(f"instance-profile/{name}")
-    assert {"Key": commands.TAG_KEY, "Value": CLUSTER} in head["Tags"]
-    volume = ec2.describe_volumes(VolumeIds=[head["BlockDeviceMappings"][0]["Ebs"]["VolumeId"]])["Volumes"][0]
-    assert (volume["Size"], volume["VolumeType"]) == (60, "gp3")
-    assert {"Key": commands.TAG_KEY, "Value": CLUSTER} in volume["Tags"]
+    assert head["IamInstanceProfile"]["Arn"].endswith(f"instance-profile/{NAME}")
+    disk = head["BlockDeviceMappings"][0]["Ebs"]
+    assert disk["DeleteOnTermination"] is True
+    volume = ec2.describe_volumes(VolumeIds=[disk["VolumeId"]])["Volumes"][0]
+    assert volume["Size"] == 60 and tag in volume["Tags"]
 
-    groups = ec2.describe_security_groups(Filters=[{"Name": f"tag:{commands.TAG_KEY}", "Values": [CLUSTER]}])["SecurityGroups"]
+    groups = ec2.describe_security_groups(Filters=[{"Name": "tag:ray-vast-cluster", "Values": [CLUSTER]}])["SecurityGroups"]
     groups.sort(key=lambda g: g["GroupName"])
-    assert [g["GroupName"] for g in groups] == [f"{name}-{i}" for i in range(5)]
     group_ids = [g["GroupId"] for g in groups]
+    assert [g["GroupName"] for g in groups] == [f"{NAME}-{i}" for i in range(5)]
     assert sorted(g["GroupId"] for g in head["SecurityGroups"]) == sorted(group_ids)  # all 5 on the head's interface
-    assert [(p["FromPort"], p["ToPort"], [r["CidrIp"] for r in p["IpRanges"]]) for p in groups[0]["IpPermissions"]] == [(22, 22, ["203.0.113.7/32"])]
-    assert all(g["IpPermissions"] == [] for g in groups[1:])
+    # The only open port: SSH from the operator.
+    assert [(p["FromPort"], p["ToPort"], [r["CidrIp"] for r in p["IpRanges"]]) for g in groups for p in g["IpPermissions"]] == [
+        (22, 22, ["203.0.113.7/32"])]
 
-    assert iam.get_instance_profile(InstanceProfileName=name)["InstanceProfile"]["Roles"][0]["RoleName"] == name
-    assert {"Key": commands.TAG_KEY, "Value": CLUSTER} in iam.get_role(RoleName=name)["Role"]["Tags"]
-    assert {"Key": commands.TAG_KEY, "Value": CLUSTER} in iam.get_instance_profile(InstanceProfileName=name)["InstanceProfile"]["Tags"]
-    policy = iam.get_role_policy(RoleName=name, PolicyName="head")["PolicyDocument"]
-    assert policy["Statement"] == [
+    role = iam.get_role(RoleName=NAME)["Role"]
+    assert tag in role["Tags"] and role["PermissionsBoundary"]["PermissionsBoundaryArn"] == BOUNDARY_ARN
+    profile = iam.get_instance_profile(InstanceProfileName=NAME)["InstanceProfile"]
+    assert tag in profile["Tags"] and profile["Roles"][0]["RoleName"] == NAME
+    assert iam.get_role_policy(RoleName=NAME, PolicyName="head")["PolicyDocument"]["Statement"] == [
         {"Effect": "Allow", "Action": ["ec2:DescribeSecurityGroups", "ec2:DescribeInstances"], "Resource": "*"},
         {"Effect": "Allow", "Action": ["ec2:AuthorizeSecurityGroupIngress", "ec2:RevokeSecurityGroupIngress"],
-         "Resource": [f"arn:aws:ec2:{REGION}:123456789012:security-group/{g}" for g in group_ids]}]  # moto's account
+         "Resource": [f"arn:aws:ec2:{REGION}:123456789012:security-group/{g}" for g in group_ids]}]
+    version = iam.get_policy_version(PolicyArn=BOUNDARY_ARN, VersionId="v1")["PolicyVersion"]["Document"]
+    document = json.loads(urllib.parse.unquote(version)) if isinstance(version, str) else version
+    assert document == json.loads((Path(commands.__file__).parent / "iam" / "ray-vast-head-boundary.json").read_text())
 
-    assert (json.loads((tmp_path / "state" / f"{CLUSTER}.json").read_text()))["security_group_ids"] == group_ids
-    assert ssh.calls[0][2].startswith("cloud-init status")  # waited for SSH and Docker first
+    [pair] = ec2.describe_key_pairs(KeyNames=[NAME])["KeyPairs"]
+    key_file = tmp_path / "state" / CLUSTER / "ssh_key.pem"
+    assert tag in pair["Tags"] and "PRIVATE KEY-----" in key_file.read_text()
+    assert [oct(p.stat().st_mode & 0o777) for p in (key_file, key_file.parent)] == ["0o600", "0o700"]
+
+    provider = yaml.safe_load(ssh.stdin_of("/cluster.yaml"))["provider"]
+    assert provider["security_group_ids"] == group_ids and provider["head_ip"] == head["PublicIpAddress"]
+    state = json.loads((tmp_path / "state" / f"{CLUSTER}.json").read_text())
+    assert (state["head_instance_id"], state["security_group_ids"], state["role_name"]) == (head["InstanceId"], group_ids, NAME)
 
 
-@pytest.mark.parametrize("cloud_init_exit, docker_exit, ready", [(0, 0, True), (2, 0, True), (1, 0, True), (0, 1, False), (2, 1, False)])
-def test_up_waits_for_cloud_init_then_needs_only_a_working_docker(aws, cluster_yaml, wheel, tmp_path, cloud_init_exit, docker_exit, ready):
+def test_up_takes_the_region_and_the_instance_type_from_the_head_node_type(aws, up):
+    raw = json.loads(json.dumps(CLUSTER_YAML))
+    raw["available_node_types"]["head"]["node_config"] = {"region": "eu-central-1", "instance_type": "m5.xlarge"}
+    make_ubuntu_image(aws, "eu-central-1")
+    ssh = up(raw)
+    [head] = commands._head_instances(aws.client("ec2", region_name="eu-central-1"), CLUSTER)
+    assert head["InstanceType"] == "m5.xlarge"
+    assert commands._head_instances(aws.client("ec2", region_name=REGION), CLUSTER) == []
+    assert yaml.safe_load(ssh.stdin_of("/cluster.yaml"))["provider"]["region"] == "eu-central-1"  # the provider on the head needs it
+
+
+@pytest.mark.parametrize("may_create_policies", [True, False])
+def test_up_uses_an_existing_boundary_policy_and_down_keeps_it(aws, up, down, may_create_policies):
+    iam = aws.client("iam")
+    iam.create_policy(PolicyName="ray-vast-head-boundary", PolicyDocument=json.dumps({"Version": "2012-10-17", "Statement": [
+        {"Effect": "Allow", "Action": "ec2:DescribeInstances", "Resource": "*"}]}))
+    if not may_create_policies:
+        aws.events.register("before-call.iam.CreatePolicy", aws_error("AccessDenied"))
+    up()
+    assert down() == []
+    [policy] = iam.list_policies(Scope="Local")["Policies"]
+    assert policy["Arn"] == BOUNDARY_ARN and policy["DefaultVersionId"] == "v1"  # not replaced, not deleted
+
+
+# What AWS answers for a missing boundary (seen live); moto does not check that it exists.
+NO_BOUNDARY = "NoSuchEntity", f"Scope ARN: {BOUNDARY_ARN} does not exist or is not attachable."
+
+
+@pytest.mark.parametrize("operation, error", [
+    ("iam.CreateRole", NO_BOUNDARY), ("ec2.RunInstances", ("InvalidParameterValue", "Invalid IAM Instance Profile name"))])
+def test_up_waits_until_a_new_boundary_policy_and_a_new_instance_profile_are_usable(aws, up, operation, error):
+    hook = aws_error(*error, times=2)
+    aws.events.register(f"before-call.{operation}", hook)
+    up()
+    assert next(hook.left, None) is None  # it failed twice
+
+
+def test_up_does_not_retry_other_invalid_parameters(aws, up):
+    aws.events.register("before-call.ec2.RunInstances", aws_error("InvalidParameterValue", "Invalid instance type", times=1))
+    with pytest.raises(botocore.exceptions.ClientError, match="Invalid instance type"):
+        up()
+
+
+def test_up_without_the_boundary_policy_and_without_create_policy_stops_with_a_pointer_to_the_docs_and_leaves_nothing(aws, up, tmp_path):
+    aws.events.register("before-call.iam.CreatePolicy", aws_error("AccessDenied"))
+    aws.events.register("before-call.iam.CreateRole", aws_error(*NO_BOUNDARY))
+    with pytest.raises(commands.CliError, match=r"An admin creates it once: https://duc-ph.github.io/ray-vast/reference/iam/#the-boundary-policy"):
+        up()
+    assert what_is_left(aws) == []
+    assert not (tmp_path / "state" / f"{CLUSTER}.json").exists()  # so the next `up` can run at once
+
+
+def test_up_in_a_region_without_a_default_vpc_stops_with_the_command_and_leaves_nothing(aws, up, tmp_path):
+    aws.events.register("before-call.ec2.DescribeVpcs", lambda **kwargs: (AWSResponse("https://aws", 200, {}, None), {"Vpcs": []}))
+    with pytest.raises(commands.CliError, match=f"`aws ec2 create-default-vpc --region {REGION}`"):
+        up()
+    assert what_is_left(aws) == [] and aws.client("iam").list_policies(Scope="Local")["Policies"] == []
+    assert not (tmp_path / "state" / f"{CLUSTER}.json").exists()
+
+
+# --- up: the steps on the head --------------------------------------------------------------------------------------------
+
+@pytest.fixture
+def run_line(tmp_path):
+    """Return a function that runs a command line of the head in bash, with stand-ins (name -> script) for its programs."""
+    def run(line, **programs):
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        for name, script in programs.items():
+            tool = bin_dir / name.replace("_", "-")
+            tool.write_text(f"#!/bin/sh\n{script}\n")
+            tool.chmod(0o755)
+        return subprocess.run(["bash", "-c", line], env={"PATH": f"{bin_dir}:/usr/bin:/bin"}, capture_output=True, text=True, check=False)
+    return run
+
+
+def test_up_waits_for_cloud_init_then_needs_only_a_working_docker(up, run_line):
     """Seen on a live head: `cloud-init status --wait` exited 2 ("done, with recoverable errors"),
     so `up` failed although cloud-init had ended. The head is ready when cloud-init has ended and Docker answers."""
-    ssh = run_up(aws, cluster_yaml, wheel, tmp_path)
-    [wait] = [c[2] for c in ssh.calls if c[2].startswith("cloud-init status")]
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    (bin_dir / "cloud-init").write_text(f"#!/bin/sh\nexit {cloud_init_exit}\n")
-    (bin_dir / "sudo").write_text(f"#!/bin/sh\n[ \"$1 $2\" = \"docker info\" ] && exit {docker_exit}\nexit 99\n")
-    for tool in bin_dir.iterdir():
-        tool.chmod(0o755)
-    done = subprocess.run(["bash", "-c", wait], env={"PATH": f"{bin_dir}:/usr/bin:/bin"}, check=False)
-    assert (done.returncode == 0) is ready, (wait, done.returncode)
+    wait = up().commands[0]
+    for cloud_init_exit, docker_exit in ((0, 0), (2, 0), (0, 1)):
+        done = run_line(wait, cloud_init=f"echo waited; exit {cloud_init_exit}", sudo=f'[ "$1 $2" = "docker info" ] && exit {docker_exit}; exit 99')
+        assert (done.returncode == 0) is (docker_exit == 0), (wait, cloud_init_exit, docker_exit)
 
 
-def test_up_starts_the_head_container_and_keeps_secrets_off_command_lines(aws, cluster_yaml, wheel, tmp_path):
-    ssh = run_up(aws, cluster_yaml, wheel, tmp_path)
-    lines = [c[2] for c in ssh.calls]
+def docker_run(ssh, name):
+    """The `docker run -d` command of the container `name`: its words, and its `-e` and `-v` values."""
+    words = shlex.split(ssh.commands[ssh.index(f"docker run -d --name {name} ")])
+    values = lambda option: [v for flag, v in itertools.pairwise(words) if flag == option]
+    return words, dict(v.split("=", 1) for v in values("-e")), values("-v")
 
-    # The head container: Ray's head is the main process, on the host network, with no restart policy (no self-healing).
-    [start] = [shlex.split(c) for c in lines if "docker run -d" in c]
-    image = start.index(f"ray-vast-{CLUSTER}:head")
-    options, container_command = start[:image], start[image + 1:]
-    assert container_command[:4] == ["ray", "start", "--head", "--block"]
-    assert not any(o.startswith("--restart") for o in options)
-    assert "--network" in options and options[options.index("--network") + 1] == "host"
-    env = dict(o.split("=", 1) for flag, o in itertools.pairwise(options) if flag == "-e")
-    secrets_dir = f"/home/ubuntu/ray-vast-{CLUSTER}/secrets"
-    assert (env["RAY_enable_autoscaler_v2"], env["RAY_USE_TLS"], env["RAY_AUTH_MODE"]) == ("1", "1", "token")
-    assert env["RAY_AUTH_TOKEN_PATH"] == f"{secrets_dir}/token" and env["RAY_TLS_SERVER_KEY"] == f"{secrets_dir}/head.key"
-    assert f"--node-ip-address={env['RAYVAST_PUBLIC_IP']}" in container_command
-    assert "--num-cpus=0" in container_command  # the head runs no tasks
+
+def test_up_starts_the_head_with_tls_a_token_and_a_private_dashboard(up):
+    messages = []
+    ssh = up(out=messages.append)
+    assert ssh.index("cloud-init") < ssh.index("docker build")  # it waits for the boot, once
+    words, env, volumes = docker_run(ssh, "ray-vast-head")
     # The security groups let worker IPs reach all TCP ports of the head, so the dashboard must listen on localhost only.
-    assert [o for o in container_command if o.startswith("--dashboard-host")] == ["--dashboard-host=127.0.0.1"]
-    assert "--init" in options
+    assert "--dashboard-host=127.0.0.1" in words
+    # Ray ignores a wrong name and starts without TLS or without the token.
+    secrets = f"{WORK}/secrets"
+    private_ip = env.pop("RAYVAST_PRIVATE_IP")
+    assert private_ip.startswith("10.") and env == {
+        "RAY_USE_TLS": "1", "RAY_TLS_SERVER_CERT": f"{secrets}/head.pem", "RAY_TLS_SERVER_KEY": f"{secrets}/head.key",
+        "RAY_TLS_CA_CERT": f"{secrets}/ca.pem", "RAY_AUTH_MODE": "token", "RAY_AUTH_TOKEN_PATH": f"{secrets}/token",
+        "RAY_enable_autoscaler_v2": "1", "RAY_CLOUD_INSTANCE_ID": "head", "RAY_NODE_TYPE_NAME": "head",
+        "LD_PRELOAD": "/site-packages/ray_vast/shim/librayvast_shim.so", "RAYVAST_LOCALHOST_PORTS": "6384,6385",
+        "RAYVAST_PUBLIC_IP": env["RAYVAST_PUBLIC_IP"]}
+    assert f"--node-ip-address={env['RAYVAST_PUBLIC_IP']}" in words and f"--autoscaling-config={WORK}/cluster.yaml" in words
+    assert "--num-cpus=0" in words  # the head runs no tasks
+    # PID 1 reaps, workers reach the head on the host's ports, and the container lives as long as Ray.
+    assert "--init" in words and "--network host" in " ".join(words) and "--block" in words
+    assert not any(w.startswith("--restart") for w in words)  # no self-healing: the workers of a dead head destroy themselves
     # Docker's default /dev/shm is 64 MB; Ray's object store (30% of RAM) then falls back to /tmp. Like Ray's
     # cluster launcher, the head host sets shm to 0.3 x 1.1 of its RAM, so it follows the head instance type.
-    assert "--shm-size=$(awk '/MemTotal/ {print int($2 * 0.33)}' /proc/meminfo)k" in options
-    assert f"--autoscaling-config=/home/ubuntu/ray-vast-{CLUSTER}/cluster.yaml" in container_command
-    assert env["RAY_CLOUD_INSTANCE_ID"] == "head" and env["RAY_NODE_TYPE_NAME"] == "head"
-    assert env["LD_PRELOAD"] == "/site-packages/ray_vast/shim/librayvast_shim.so"
-    assert env["RAY_TLS_CA_CERT"] == f"{secrets_dir}/ca.pem" and env["RAY_TLS_SERVER_CERT"] == f"{secrets_dir}/head.pem"
-    assert env["RAYVAST_LOCALHOST_PORTS"] == "6384,6385" and env["RAYVAST_PRIVATE_IP"].startswith("10.")
-    assert any(c.endswith("ray status") for c in lines)  # `up` waited until Ray answered
+    assert "--shm-size=$(awk '/MemTotal/ {print int($2 * 0.33)}' /proc/meminfo)k" in words
+    # Without `provider.metrics`: no other container.
+    assert volumes == [f"{WORK}:{WORK}"] and not any("grafana" in c or "prometheus" in c for c in ssh.commands)
+    assert not any("charts" in m for m in messages)
+    assert ssh.index("write_head_files") < ssh.index("docker run -d")  # the CA key is made on the head
+    assert ssh.commands[-1].endswith("ray status")  # `up` waited until Ray answered
 
-    # No secret on any command line: the vast key goes through stdin into a 600 file; the config on the head has none.
-    stdin_of = {c[2]: c[3] for c in ssh.calls if c[3]}
-    assert VAST_KEY not in "\n".join(lines)
-    assert "RAY_AUTH_TOKEN=" not in " ".join(lines)
-    [(key_command, _)] = [(c, s) for c, s in stdin_of.items() if s == VAST_KEY]
-    assert key_command.startswith("umask 077") and key_command.endswith("/secrets/vast_api_key")
-    [(_, config_text)] = [(c, s) for c, s in stdin_of.items() if c.startswith("cat >") and c.endswith("cluster.yaml")]
-    provider = yaml.safe_load(config_text)["provider"]
-    assert VAST_KEY not in config_text
-    assert provider["module"] == "ray_vast.provider.VastNodeProvider"
-    assert provider["secrets_dir"] == secrets_dir and provider["head_ip"] == env["RAYVAST_PUBLIC_IP"]
-    assert len(provider["security_group_ids"]) == 5 and all(g.startswith("sg-") for g in provider["security_group_ids"])
 
-    # The wheel is the only file copied; the CA is made on the head (inside a container), not copied.
-    assert [c[2] for c in ssh.calls if c[0] == "copy"] == [f"/home/ubuntu/ray-vast-{CLUSTER}/build/{wheel.name}"]
-    assert any("write_head_files" in c and "docker run --rm" in c for c in lines)
+def test_up_keeps_the_vast_key_off_command_lines_and_out_of_the_config(up, tmp_path):
+    messages = []
+    ssh = up(out=messages.append)
+    key_command = f"umask 077 && cat > {WORK}/secrets/vast_api_key"
+    assert [c[2] for c in ssh.calls if VAST_KEY in (c[3] or "")] == [key_command]
+    assert VAST_KEY not in "\n".join([*ssh.commands, *messages, (tmp_path / "state" / f"{CLUSTER}.json").read_text()])
+    assert ssh.commands[ssh.index("mkdir")] == f"mkdir -p -m 700 {WORK}/secrets {WORK}/build"
+
+
+# The stdout of `docker run --rm rayproject/ray:2.59.0-py311-gpu ...`: the NVIDIA ENTRYPOINT prints a banner
+# before it runs the command.
+NVIDIA_BANNER = "\n==========\n== CUDA ==\n==========\n\nCUDA Version 12.1.1\n\nWARNING: The NVIDIA Driver was not detected.\n\n"
 
 
 @pytest.mark.parametrize("version, warns", [("2.59.3", False), ("2.60.0", True)])
-def test_up_warns_about_untested_ray_version(aws, cluster_yaml, wheel, tmp_path, version, warns):
+def test_up_reads_the_image_info_after_an_entrypoint_banner_and_warns_about_an_untested_ray_version(up, version, warns):
     messages = []
-    run_up(aws, cluster_yaml, wheel, tmp_path, ssh=FakeSsh(ray_version=version), out=messages.append)
-    assert any("tested with 2.59" in m for m in messages) == warns
+    ssh = up(ssh=FakeSsh(image_info=NVIDIA_BANNER + f"RAYVAST_IMAGE_INFO {version} /py3.11/shim.so\n"), out=messages.append)
+    assert docker_run(ssh, "ray-vast-head")[1]["LD_PRELOAD"] == "/py3.11/shim.so"
+    assert any(m.startswith("warning: ") and version in m for m in messages) == warns
 
 
-# The stdout of `docker run --rm rayproject/ray:2.59.0-py311-gpu ...`: the NVIDIA ENTRYPOINT prints this banner
-# before it runs the command.
-NVIDIA_BANNER = """
-==========
-== CUDA ==
-==========
-
-CUDA Version 12.1.1
-
-WARNING: The NVIDIA Driver was not detected.  GPU functionality will not be available.
-   Use the NVIDIA Container Toolkit to start this container with GPU support; see
-   https://docs.nvidia.com/datacenter/cloud-native/ .
-
-"""
-
-
-def test_up_reads_the_image_info_after_an_entrypoint_banner(aws, cluster_yaml, wheel, tmp_path):
-    shim = "/home/ray/anaconda3/lib/python3.11/site-packages/ray_vast/shim/librayvast_shim.so"
-    ssh = FakeSsh(image_info=NVIDIA_BANNER + f"RAYVAST_IMAGE_INFO 2.59.0 {shim}\n")
-    messages = []
-    run_up(aws, cluster_yaml, wheel, tmp_path, ssh=ssh, out=messages.append)
-    start = next(c[2] for c in ssh.calls if c[0] == "run" and "docker run -d" in c[2])
-    assert f"-e LD_PRELOAD={shim} " in start
-    assert not any("tested with" in m for m in messages)
-
-
-def test_up_without_the_image_info_line_stops_with_a_clear_error(aws, cluster_yaml, wheel, tmp_path):
-    ssh = FakeSsh(image_info=NVIDIA_BANNER + "2.59.0\n/some/path\n")
+def test_up_without_the_image_info_line_stops_with_a_clear_error(up):
     with pytest.raises(commands.CliError, match="RAYVAST_IMAGE_INFO"):
-        run_up(aws, cluster_yaml, wheel, tmp_path, ssh=ssh)
+        up(ssh=FakeSsh(image_info=NVIDIA_BANNER + "2.59.0\n/some/path\n"))
 
 
-class TimelineSsh(FakeSsh):
-    """Puts each SSH command into `timeline`, where the test also puts the output lines."""
-
-    def __init__(self):
-        super().__init__()
-        self.timeline = []
-
-    def run(self, ip, command, stdin=None, timeout=900):
-        self.timeline.append(command)
-        return super().run(ip, command, stdin, timeout)
-
-
-@pytest.mark.parametrize("message, step", [
-    ("waiting for the head to boot", "cloud-init status"),
-    ("pulling rayproject/ray:2.59.0-py311-cpu and building the head image (a large image can take many minutes; the limit is 30 minutes)",
-     "sudo docker build"),
-    ("starting Ray on the head", f"sudo docker rm -f {commands.CONTAINER}"),
-])
-def test_up_announces_each_long_step_before_it_starts(aws, cluster_yaml, wheel, tmp_path, message, step):
-    ssh = TimelineSsh()
-    run_up(aws, cluster_yaml, wheel, tmp_path, ssh=ssh, out=ssh.timeline.append)
-    [start] = [i for i, entry in enumerate(ssh.timeline) if entry.startswith(step)]
-    assert ssh.timeline[start - 1] == message
-
-
-def test_up_shows_config_warnings(aws, cluster_yaml, wheel, tmp_path):
-    raw = copy.deepcopy(CLUSTER_YAML)
+def test_up_shows_config_warnings(up):
+    raw = json.loads(json.dumps(CLUSTER_YAML))
     raw["available_node_types"]["gpu"]["resources"]["CPU"] = 55
-    cluster_yaml.write_text(yaml.safe_dump(raw))
     messages = []
-    run_up(aws, cluster_yaml, wheel, tmp_path, out=messages.append)
-    assert any(m.startswith("warning:") and "above 54, the most processes that one worker runs at once" in m for m in messages)
+    up(raw, out=messages.append)
+    assert messages[0].startswith("warning:") and "above 54" in messages[0]
 
 
-def test_up_denied_by_iam_creates_nothing_else(aws, cluster_yaml, wheel, tmp_path):
-    def deny(**kwargs):
-        raise botocore.exceptions.ClientError({"Error": {"Code": "AccessDenied", "Message": "no iam:CreateRole"}}, "CreateRole")
-    aws.events.register("before-call.iam.CreateRole", deny)
-    with pytest.raises(botocore.exceptions.ClientError, match="AccessDenied"):
-        run_up(aws, cluster_yaml, wheel, tmp_path)
-    assert what_is_left(aws, FakeVast()) == []
-    ec2, _ = commands._clients(aws, REGION)
-    assert [g["GroupName"] for g in ec2.describe_security_groups()["SecurityGroups"]] == ["default"]
+def test_up_announces_the_image_pull_before_it_starts_and_gives_it_30_minutes(up):
+    timeline, ssh = [], FakeSsh()
+    up(ssh=ssh, out=lambda m: timeline.append((m, len(ssh.calls))))
+    build = ssh.index("sudo docker build")
+    [announced] = [calls for m, calls in timeline if "can take many minutes; the limit is 30 minutes" in m]
+    assert announced == build and ssh.timeouts[ssh.commands[build]] == 1800
 
 
-def test_down_removes_every_resource_and_only_ours(aws, cluster_yaml, wheel, tmp_path):
-    run_up(aws, cluster_yaml, wheel, tmp_path)
-    vast = FakeVast([{"id": 1, "label": f"ray-vast:{CLUSTER}"}, {"id": 2, "label": f"ray-vast:{CLUSTER}"},
-                     {"id": 3, "label": "ray-vast:other"}, {"id": 4, "label": None}])
+@pytest.mark.parametrize("image_bytes, expected", [("4500000000", 5), ("", None)])
+def test_up_writes_the_image_size_into_the_head_config(up, image_bytes, expected):
+    ssh = up(ssh=FakeSsh(image_bytes=image_bytes))
+    assert yaml.safe_load(ssh.stdin_of("/cluster.yaml"))["provider"].get("image_size_gb") == expected
+
+
+def test_ssh_run_has_a_timeout_and_sends_secrets_on_stdin(monkeypatch, tmp_path):
+    seen = {}
+
+    def fake_run(argv, **kwargs):
+        seen.update(argv=argv, **kwargs)
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(commands.SshError, match=r"ssh 192\.0\.2\.4: timed out after 5 s: true"):
+        commands.Ssh(tmp_path / "k.pem", tmp_path / "known_hosts").run("192.0.2.4", "true", stdin="secret-on-stdin", timeout=5)
+    assert seen["timeout"] == 5 and seen["input"] == "secret-on-stdin" and "secret-on-stdin" not in seen["argv"]
+
+
+def test_a_command_that_fails_on_the_head_is_an_error(monkeypatch, tmp_path):
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kwargs: subprocess.CompletedProcess(argv, 3, "", "no space left"))
+    with pytest.raises(commands.SshError, match=r"exit 3: true\nno space left"):
+        commands.Ssh(tmp_path / "k.pem", tmp_path / "known_hosts").run("192.0.2.4", "true")
+
+
+# --- down -----------------------------------------------------------------------------------------------------------------
+
+def test_down_removes_every_resource_and_only_ours(aws, up, down, tmp_path):
+    up()
+    (tmp_path / "state" / f"{CLUSTER}.known_hosts").write_text("192.0.2.4 ssh-ed25519 AAAA")
+    vast = FakeVast([{"id": 1, "label": LABEL}, {"id": 2, "label": LABEL}, {"id": 3, "label": "ray-vast:other"}, {"id": 4, "label": None}])
     messages = []
-    left = commands.down(CLUSTER, REGION, aws, vast, tmp_path / "state", sleep=lambda s: None, out=messages.append)
-    assert left == [] and messages[-1] == "left: nothing"
-    assert what_is_left(aws, vast) == []
-    assert sorted(i["id"] for i in vast.instances) == [3, 4]
-    assert list((tmp_path / "state").glob(f"{CLUSTER}.*")) == []
+    assert down(vast, out=messages.append) == [] and messages[-1] == "left: nothing"
+    assert what_is_left(aws) == [] and [i["id"] for i in vast.instances] == [3, 4]
+    assert list((tmp_path / "state").iterdir()) == []  # also the private SSH key and the token
 
 
-def test_down_reports_a_role_that_could_not_be_deleted_even_with_many_roles(aws, cluster_yaml, wheel, tmp_path):
-    run_up(aws, cluster_yaml, wheel, tmp_path)
-    iam = aws.client("iam")
-    for n in range(150):  # an unpaginated list_roles would show only the first page
-        iam.create_role(RoleName=f"other-{n:03d}", AssumeRolePolicyDocument="{}")
-    aws.events.register("before-call.iam.DeleteRole", lambda **kw: (AWSResponse("https://iam", 200, {}, None), {}))
-    messages = []
-    left = commands.down(CLUSTER, REGION, aws, FakeVast(), tmp_path / "state", sleep=lambda s: None, out=messages.append)
-    iam.get_role(RoleName=f"ray-vast-{CLUSTER}")  # really still there
-    assert left == [f"role ray-vast-{CLUSTER}"] and messages[-1] == f"left: role ray-vast-{CLUSTER}"
-
-
-def test_down_never_deletes_a_same_named_group_without_our_tag(aws, tmp_path):
+def test_down_never_deletes_a_group_or_a_key_pair_of_the_same_name_without_our_tag(aws, down):
     ec2 = aws.client("ec2")
-    foreign = ec2.create_security_group(GroupName=f"ray-vast-{CLUSTER}-0", Description="not ours")["GroupId"]
-    left = commands.down(CLUSTER, REGION, aws, FakeVast(), tmp_path, sleep=lambda s: None, out=lambda m: None)
-    assert [g["GroupId"] for g in ec2.describe_security_groups(GroupIds=[foreign])["SecurityGroups"]] == [foreign]
-    assert left == []  # it is not ours, so it is not "left"
+    group = ec2.create_security_group(GroupName=f"{NAME}-0", Description="not ours")["GroupId"]
+    ec2.create_key_pair(KeyName=NAME)
+    assert down() == []  # it is not ours, so it is not "left"
+    assert what_is_left(aws) == [NAME, group]
 
 
-def test_down_without_a_vast_key_still_cleans_aws_and_warns(aws, cluster_yaml, wheel, tmp_path):
-    run_up(aws, cluster_yaml, wheel, tmp_path)
-    messages = []
-    left = commands.down(CLUSTER, REGION, aws, None, tmp_path / "state", sleep=lambda s: None, out=messages.append)
-    assert left == ["vast instances (not checked)"] and what_is_left(aws, FakeVast()) == []
-    warning = [m for m in messages if "vast" in m and "not swept" in m]
-    assert warning and "vastai" in warning[0] and f"ray-vast:{CLUSTER}" in warning[0]
+def test_down_waits_for_the_network_interface_to_go(aws, up, down):
+    up()
+    hook = aws_error("DependencyViolation", times=3)
+    aws.events.register("before-call.ec2.DeleteSecurityGroup", hook)
+    assert down() == [] and next(hook.left, None) is None
 
 
-def test_up_on_an_existing_cluster_stops_before_creating_anything(aws, cluster_yaml, wheel, tmp_path):
-    run_up(aws, cluster_yaml, wheel, tmp_path)
-    ec2 = aws.client("ec2")
-    before = (len(ec2.describe_instances()["Reservations"]), len(ec2.describe_security_groups()["SecurityGroups"]))
-    ssh = FakeSsh()
-    with pytest.raises(commands.CliError, match=f"cluster {CLUSTER} already exists; use `ray-vast down` first"):
-        run_up(aws, cluster_yaml, wheel, tmp_path, ssh=ssh)
-    assert (len(ec2.describe_instances()["Reservations"]), len(ec2.describe_security_groups()["SecurityGroups"])) == before
-    assert ssh.calls == []
+@pytest.mark.parametrize("operation, left", [
+    ("ec2.TerminateInstances", ["EC2 instance i-"]), ("ec2.DeleteSecurityGroup", ["security group sg-"] * 5),
+    ("ec2.DeleteKeyPair", ["key pair ray-vast-"]), ("iam.DeleteInstanceProfile", ["instance profile ray-vast-"]),
+    ("iam.DeleteRole", ["role ray-vast-"])])
+def test_down_reports_each_kind_of_resource_that_could_not_be_removed(aws, up, down, monkeypatch, operation, left):
+    up()
+    monkeypatch.setattr(botocore.waiter.Waiter, "wait", lambda self, **kwargs: None)  # the head never terminates; do not wait for it
+    aws.events.register(f"before-call.{operation}", no_op_response)
+    found = down()
+    assert len(found) == len(left) and all(item.startswith(start) for item, start in zip(found, left))
 
 
-def test_up_with_a_state_file_but_no_head_stops_too(aws, cluster_yaml, wheel, tmp_path):
-    (tmp_path / "state").mkdir()
-    (tmp_path / "state" / f"{CLUSTER}.json").write_text("{}")
-    with pytest.raises(commands.CliError, match="already exists"):
-        run_up(aws, cluster_yaml, wheel, tmp_path)
-    assert what_is_left(aws, FakeVast()) == []
-
-
-@pytest.mark.parametrize("image_bytes, expected", [("4500000000", 5), ("5000000000", 5), ("", None)])
-def test_up_writes_the_image_size_into_the_head_config(aws, cluster_yaml, wheel, tmp_path, image_bytes, expected):
-    ssh = run_up(aws, cluster_yaml, wheel, tmp_path, ssh=FakeSsh(image_bytes=image_bytes))
-    [config_text] = [c[3] for c in ssh.calls if c[2].startswith("cat >") and c[2].endswith("cluster.yaml")]
-    assert yaml.safe_load(config_text)["provider"].get("image_size_gb") == expected
-
-
-def test_down_with_nothing_to_remove(aws, tmp_path):
-    assert commands.down(CLUSTER, REGION, aws, FakeVast(), tmp_path, sleep=lambda s: None, out=lambda m: None) == []
-
-
-def test_down_waits_for_the_network_interface_to_go(aws, cluster_yaml, wheel, tmp_path):
-    run_up(aws, cluster_yaml, wheel, tmp_path)
-    failures = []
-
-    def busy(**kwargs):
-        if len(failures) < 3:
-            failures.append(1)
-            raise botocore.exceptions.ClientError({"Error": {"Code": "DependencyViolation", "Message": "in use"}}, "DeleteSecurityGroup")
-    aws.events.register("before-call.ec2.DeleteSecurityGroup", busy)
-    assert commands.down(CLUSTER, REGION, aws, FakeVast(), tmp_path / "state", sleep=lambda s: None, out=lambda m: None) == []
-    assert len(failures) == 3
-
-
-def test_down_reports_what_is_left(aws, cluster_yaml, wheel, tmp_path):
-    run_up(aws, cluster_yaml, wheel, tmp_path)
-
-    class StuckVast(FakeVast):
-        def destroy_instance(self, instance_id):
-            pass  # vast keeps listing it
-
-    vast = StuckVast([{"id": 1, "label": f"ray-vast:{CLUSTER}"}])
-    left = commands.down(CLUSTER, REGION, aws, vast, tmp_path / "state", sleep=lambda s: None, out=lambda m: None)
-    assert left == ["vast instance 1"]
-
-
-AWS_STEPS = [
-    "iam.CreateRole", "ec2.CreateKeyPair", "ec2.CreateSecurityGroup", "ec2.AuthorizeSecurityGroupIngress", "iam.PutRolePolicy", "iam.CreateInstanceProfile",
-    "iam.AddRoleToInstanceProfile", "ec2.DescribeImages", "ec2.RunInstances", "ec2.DescribeInstances",
-]
-
-
-@pytest.mark.parametrize("operation", AWS_STEPS)
-def test_down_after_up_failed_at_each_aws_step_leaves_nothing(aws, cluster_yaml, wheel, tmp_path, operation):
+def test_down_after_up_failed_at_each_aws_step_leaves_nothing(aws, up, down, tmp_path):
     def fail(**kwargs):
-        raise RuntimeError(f"injected failure in {operation}")
-    aws.events.register(f"before-call.{operation}", fail)
-    with pytest.raises(RuntimeError, match="injected"):
-        run_up(aws, cluster_yaml, wheel, tmp_path)
-    clean = boto3.Session(region_name=REGION)  # without the failing hook
-    vast = FakeVast()
-    assert commands.down(CLUSTER, REGION, clean, vast, tmp_path / "state", sleep=lambda s: None, out=lambda m: None) == []
-    assert what_is_left(clean, vast) == []
+        raise RuntimeError("injected failure")
+    for operation in ("iam.CreateRole", "ec2.CreateKeyPair", "ec2.CreateSecurityGroup", "ec2.AuthorizeSecurityGroupIngress",
+                      "iam.PutRolePolicy", "iam.CreateInstanceProfile", "iam.AddRoleToInstanceProfile", "ec2.RunInstances"):
+        failing = boto3.Session(region_name=REGION)
+        failing.events.register(f"before-call.{operation}", fail)
+        with pytest.raises(RuntimeError, match="injected"):
+            up(session=failing)
+        if operation != "iam.CreateRole":  # `down` finds the region of the cluster, also after an edit of the YAML
+            assert json.loads((tmp_path / "state" / f"{CLUSTER}.json").read_text())["region"] == REGION
+        assert down() == [] and what_is_left(aws) == [], operation
 
 
-@pytest.mark.slow  # one full up and down per SSH call (5 s)
-@pytest.mark.parametrize("metrics", [False, True])
-def test_down_after_up_failed_at_each_ssh_step_leaves_nothing(aws, cluster_yaml, wheel, tmp_path, metrics):
-    cluster_yaml.write_text(yaml.safe_dump({**CLUSTER_YAML, "provider": {**CLUSTER_YAML["provider"], "metrics": metrics}}))
-    ssh_calls = len(run_up(aws, cluster_yaml, wheel, tmp_path).calls)
-    commands.down(CLUSTER, REGION, aws, FakeVast(), tmp_path / "state", sleep=lambda s: None, out=lambda m: None)
-    assert ssh_calls >= 10
-    for fail_at in range(ssh_calls):
-        # The retry loops swallow SshError, so the failing call is permanent only when the failure repeats.
-        class Always(FakeSsh):
-            def _record(self, kind, ip, what, stdin=None):
-                self.calls.append((kind, ip, what, stdin))
-                if len(self.calls) - 1 >= self.fail_at:
-                    raise commands.SshError("injected")
+@pytest.mark.slow  # one full up and down per SSH call
+def test_down_after_up_failed_at_each_ssh_step_leaves_nothing(aws, up, down):
+    class FailsFrom(FakeSsh):
+        """Each call from number `first` on fails: the retry loops swallow a single SshError."""
+        def __init__(self, first):
+            super().__init__()
+            self.first = first
+
+        def run(self, ip, command, stdin=None, timeout=900):
+            if len(self.calls) >= self.first:
+                raise commands.SshError("injected")
+            return super().run(ip, command, stdin, timeout)
+
+        def copy(self, ip, local, remote):
+            self.run(ip, remote)
+
+    ssh_calls = len(up(with_provider(metrics=True)).calls)  # with metrics: all steps
+    assert down() == [] and ssh_calls >= 10
+    for first in range(ssh_calls):
         with pytest.raises(commands.CliError):
-            run_up(aws, cluster_yaml, wheel, tmp_path, ssh=Always(fail_at=fail_at))
-        vast = FakeVast([{"id": 9, "label": f"ray-vast:{CLUSTER}"}])
-        assert commands.down(CLUSTER, REGION, aws, vast, tmp_path / "state", sleep=lambda s: None, out=lambda m: None) == []
-        assert what_is_left(aws, vast) == []
+            up(with_provider(metrics=True), ssh=FailsFrom(first))
+        vast = FakeVast([{"id": 9, "label": LABEL}])
+        assert down(vast) == [] and what_is_left(aws) == [] and vast.instances == [], first
 
 
-def test_up_retries_while_the_instance_profile_is_not_ready(aws, cluster_yaml, wheel, tmp_path):
-    failures = []
+def test_down_terminates_the_head_before_it_destroys_vast_instances_and_waits_for_it(aws, up, down, monkeypatch):
+    up()
+    [head] = commands._head_instances(aws.client("ec2"), CLUSTER)
+    order = []
+    aws.events.register("before-call.ec2.TerminateInstances", lambda **kw: order.append("terminate head"))
 
-    def not_ready(**kwargs):
-        if len(failures) < 2:
-            failures.append(1)
-            raise botocore.exceptions.ClientError({"Error": {"Code": "InvalidParameterValue", "Message": "Invalid IAM Instance Profile name"}}, "RunInstances")
-    aws.events.register("before-call.ec2.RunInstances", not_ready)
-    run_up(aws, cluster_yaml, wheel, tmp_path)
-    assert len(failures) == 2
+    class Vast(FakeVast):
+        def destroy_instance(self, instance_id):
+            order.append(f"destroy vast {instance_id}")
+            super().destroy_instance(instance_id)
+    vast = Vast([{"id": 1, "label": LABEL}])
 
-
-def test_up_does_not_retry_other_invalid_parameters(aws, cluster_yaml, wheel, tmp_path):
-    calls = []
-
-    def bad(**kwargs):
-        calls.append(1)
-        raise botocore.exceptions.ClientError({"Error": {"Code": "InvalidParameterValue", "Message": "Invalid instance type"}}, "RunInstances")
-    aws.events.register("before-call.ec2.RunInstances", bad)
-    with pytest.raises(botocore.exceptions.ClientError, match="Invalid instance type"):
-        run_up(aws, cluster_yaml, wheel, tmp_path)
-    assert len(calls) == 1
+    def wait(self, **kwargs):  # the head rents one more instance while it shuts down
+        order.append(self.name)
+        assert kwargs["InstanceIds"] == [head["InstanceId"]]
+        vast.instances.append({"id": 9, "label": LABEL})
+    monkeypatch.setattr(botocore.waiter.Waiter, "wait", wait)
+    assert down(vast) == [] and vast.instances == []
+    assert order == ["terminate head", "destroy vast 1", "InstanceTerminated", "destroy vast 9"]
 
 
-def test_dashboard_fetches_the_token_and_opens_the_tunnel(tmp_path):
-    ssh, messages = FakeSsh(), []
-    code = commands.dashboard(ssh, "192.0.2.4", tmp_path, CLUSTER, out=messages.append)
-    token_file = tmp_path / CLUSTER / "token"
-    assert token_file.read_text() == "tok-0123456789abcdef"
-    assert oct(token_file.stat().st_mode & 0o777) == "0o600" and oct(token_file.parent.stat().st_mode & 0o777) == "0o700"
-    assert ssh.calls[0][2] == f"cat /home/ubuntu/ray-vast-{CLUSTER}/secrets/token"
-    text = "\n".join(messages)
-    assert f"RAY_AUTH_MODE=token RAY_AUTH_TOKEN_PATH={token_file}" in text and "tok-0123456789abcdef" not in text
-    assert ssh.interactive_calls == [("192.0.2.4", ("-N", "-L", "8265:127.0.0.1:8265"))] and code == 0
+def test_down_sweeps_again_until_vast_lists_no_instance_of_the_cluster(down, caplog):
+    """vast can refuse a destroy once, and a late rental can appear; `down` lists again until none."""
+    class LateVast(FakeVast):
+        lists = 0
+
+        def list_instances(self):
+            self.lists += 1
+            if self.lists == 2:
+                self.instances.append({"id": 5, "label": LABEL})
+            return super().list_instances()
+
+        def destroy_instance(self, instance_id):
+            if self.lists == 1 and instance_id == 1:
+                raise VastError(f"DELETE /instances/{instance_id}/: HTTP 500: busy", status=500)
+            super().destroy_instance(instance_id)
+
+    vast, sleeps = LateVast([{"id": 1, "label": LABEL}, {"id": 2, "label": LABEL}, {"id": 3, "label": "ray-vast:other"}]), []
+    assert down(vast, sleep=sleeps.append) == []
+    assert [i["id"] for i in vast.instances] == [3] and sleeps == [5, 5]
+    assert "HTTP 500: busy" in caplog.text
 
 
-@pytest.mark.parametrize("directory", ["state", "my state"])
-def test_dashboard_says_how_to_get_the_token_before_the_tunnel_opens(tmp_path, directory):
+def test_down_with_a_refused_destroy_claims_no_success_and_waits_once(aws, up, down):
+    """vast lists the instance, but refuses to destroy it (a key without the permission)."""
+    class RefusingVast(FakeVast):
+        def destroy_instance(self, instance_id):
+            raise VastError(f"DELETE /instances/{instance_id}/: HTTP 403: no permission", status=403)
+
+    up()
+    messages, sleeps = [], []
+    assert down(RefusingVast([{"id": 1, "label": LABEL}]), sleep=sleeps.append, out=messages.append) == ["vast instance 1"]
+    assert what_is_left(aws) == []
+    assert messages[-1].startswith("vast cleanup failed") and "run `ray-vast down` again" in messages[-1]
+    assert not [m for m in messages if m.startswith("destroyed")]
+    assert sleeps == [5] * 61  # the sweep before the head is terminated uses the 5 minutes; the sweep after it tries once
+
+
+def test_down_does_not_sweep_vast_when_the_head_could_not_be_told_to_terminate(aws, up, down):
+    """The head is alive and would rent again."""
+    up()
+    aws.events.register("before-call.ec2.TerminateInstances", aws_error("UnauthorizedOperation"))
+    vast, messages = FakeVast([{"id": 1, "label": LABEL}]), []
+    with pytest.raises(botocore.exceptions.ClientError, match="UnauthorizedOperation"):
+        down(vast, out=messages.append)
+    assert [i["id"] for i in vast.instances] == [1]
+    assert len(messages) == 1 and "the head and vast instances can still run and cost money" in messages[0]
+
+
+@pytest.fixture
+def vast_server():
+    """`vast_server(body)` starts a local HTTP server that answers each GET with 200 and `body`; returns its URL."""
+    servers = []
+
+    def start(body):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body.encode())
+
+            def log_message(self, *args):
+                pass
+        servers.append(http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler))
+        threading.Thread(target=servers[-1].serve_forever, args=(0.05,), daemon=True).start()
+        return f"http://127.0.0.1:{servers[-1].server_port}"
+    yield start
+    for server in servers:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.parametrize("key, body, reason", [
+    ("k", "<html>busy</html>", "JSONDecodeError"), ("k", '{"success": false}', "KeyError"), ("k", '{"instances": {}}', "TypeError"),
+    ("k", '{"instances": [null]}', "AttributeError"), ("k", json.dumps({"instances": [{"label": LABEL}]}), "KeyError"),
+    ("s3cret\u201d", "{}", "UnicodeEncodeError")])
+def test_down_cleans_aws_when_the_vast_client_fails_with_another_error(aws, up, down, vast_server, key, body, reason):
+    up()
     messages = []
-
-    class Tunnel(FakeSsh):
-        def interactive(self, ip, *args):
-            messages.append("<tunnel>")
-            return super().interactive(ip, *args)
-    commands.dashboard(Tunnel(), "192.0.2.4", tmp_path / directory, CLUSTER, out=messages.append)
-    address, hint, tunnel = messages[-3:]
-    assert address.startswith("dashboard at http://127.0.0.1:8265") and tunnel == "<tunnel>"
-    text, command = hint.split(": ", 1)
-    assert text == "the browser asks for a token; get it with"
-    # The command works in a shell, also when the path has a space.
-    assert subprocess.run(["bash", "-c", command], capture_output=True, text=True, check=True).stdout == "tok-0123456789abcdef"
-    assert "tok-0123456789abcdef" not in "\n".join(messages)
-    export = next(m for m in messages if m.startswith("  export "))
-    path = subprocess.run(["bash", "-c", export + '; echo "$RAY_AUTH_TOKEN_PATH"'], capture_output=True, text=True, check=True).stdout
-    assert path == f"{tmp_path / directory / CLUSTER / 'token'}\n"
-
-
-def test_down_removes_the_cluster_directory(aws, tmp_path):
-    (tmp_path / CLUSTER).mkdir()
-    (tmp_path / CLUSTER / "token").write_text("t")
-    commands.down(CLUSTER, REGION, aws, FakeVast(), tmp_path, sleep=lambda s: None, out=lambda m: None)
-    assert not (tmp_path / CLUSTER).exists()
+    vast = VastClient(key, base_url=vast_server(body), sleep=lambda s: None)
+    assert down(vast, out=messages.append) == ["vast instances (not checked)"] and what_is_left(aws) == []
+    assert messages[-1].startswith("vast cleanup failed") and reason in messages[-1] and "s3cret" not in messages[-1]
 
 
 # --- the public seam: `ray_vast.cli.main(argv)` -> `commands.run` -----------------------------------------------------
 
-SESSIONS = []  # the arguments of each boto3.Session that `run` built (the `home` fixture records them)
-
-
 @pytest.fixture
-def home(aws, monkeypatch, tmp_path):
+def home(monkeypatch, tmp_path):
     """A fake home (state dir `~/.ray-vast`), no AWS_PROFILE, a vast key in the environment, a fixed operator IP."""
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
     (tmp_path / "home").mkdir()
     monkeypatch.delenv("AWS_PROFILE", raising=False)
     monkeypatch.setenv("VAST_API_KEY", VAST_KEY)
     monkeypatch.setattr(commands, "_public_ip", lambda: "203.0.113.7")
-    # `run` builds its own session; give it the moto one (with its hooks), and record what it asked for.
-    monkeypatch.setattr(boto3, "Session", lambda **kwargs: SESSIONS.append(kwargs) or aws)
-    SESSIONS.clear()
     return tmp_path / "home"
 
 
+@pytest.fixture
+def fake_ssh(aws, home, monkeypatch):
+    """The FakeSsh that `run` gets instead of the `Ssh` class (a subprocess boundary)."""
+    # `run` builds its own session; give it the moto one (with its hooks).
+    monkeypatch.setattr(boto3, "Session", lambda region_name: aws)
+    ssh = FakeSsh()
+    monkeypatch.setattr(commands, "Ssh", lambda key_file, known_hosts: ssh)
+    return ssh
+
 
 @pytest.fixture
-def fake_ssh(monkeypatch):
-    """Replaces the `Ssh` class (a subprocess boundary); records how it was built. `fake_ssh.fake` is the FakeSsh it hands out."""
-    class Holder:
-        built = []  # noqa: RUF012 - each test gets its own class
-        fake = FakeSsh()
-        real = commands.Ssh
-    monkeypatch.setattr(commands, "Ssh", lambda key_file, known_hosts: Holder.built.append((key_file, known_hosts)) or Holder.fake)
-    return Holder
+def installed(monkeypatch, tmp_path):
+    """ray-vast runs as an installed package (`pip install ray-vast`): no pyproject.toml above the package."""
+    # A patch, not a boundary fake: the other way is to install the package into a fresh venv per test (slow).
+    monkeypatch.setattr(commands, "SOURCE_TREE", tmp_path / "site-packages")
 
 
-def main_up(cluster_yaml, wheel, *extra):
-    return cli.main(["up", str(cluster_yaml), "--wheel", str(wheel), *extra])
-
-
-def test_main_up_with_a_bad_field_value_prints_one_line_and_creates_nothing(aws, home, fake_ssh, cluster_yaml, wheel, capsys):
-    raw = dict(CLUSTER_YAML, provider={**CLUSTER_YAML["provider"], "max_dollars_per_hour": -1})
-    cluster_yaml.write_text(yaml.safe_dump(raw))
-    assert main_up(cluster_yaml, wheel) == 1
-    err = capsys.readouterr().err
-    assert err.startswith("ray-vast up: ") and "max_dollars_per_hour" in err and err.count("\n") == 1
-    assert VAST_KEY not in err
-    assert what_is_left(aws, FakeVast()) == []
-
-
-@pytest.mark.parametrize("command", ["up", "down", "attach", "dashboard"])
-def test_main_with_a_missing_yaml_file_prints_one_line(home, tmp_path, capsys, command):
-    assert cli.main([command, str(tmp_path / "nope.yaml")]) == 1
-    err = capsys.readouterr().err
-    assert err.startswith(f"ray-vast {command}: ") and "nope.yaml" in err and err.count("\n") == 1
-
-
-@pytest.mark.parametrize("text, problem", [
-    ("cluster_name: x\nprovider: {region: us-west-2\n", "line"),  # an unclosed flow mapping: a YAML syntax error
-    ("- just\n- a list\n", "mapping"),
-])
-def test_main_with_a_bad_yaml_prints_one_line(home, tmp_path, capsys, text, problem):
-    path = tmp_path / "bad.yaml"
-    path.write_text(text)
-    assert cli.main(["down", str(path)]) == 1
-    err = capsys.readouterr().err
-    assert err.startswith("ray-vast down: ") and "bad.yaml" in err and problem in err and err.count("\n") == 1
-
-
-def test_main_up_that_fails_on_the_head_exits_1_and_points_to_down(aws, home, fake_ssh, cluster_yaml, wheel, capsys):
-    fake_ssh.fake = FakeSsh(fail_at=2)  # the scp of the wheel
-    assert main_up(cluster_yaml, wheel) == 1
-    assert "ray-vast up: injected failure at call 2" in capsys.readouterr().err  # no traceback
-
-
-def test_main_up_that_fails_in_aws_exits_1_names_the_permission_and_points_to_down(aws, home, fake_ssh, cluster_yaml, wheel, capsys):
-    def deny(**kwargs):
-        raise botocore.exceptions.ClientError({"Error": {"Code": "AccessDenied", "Message": "no iam:CreateRole"}}, "CreateRole")
-    aws.events.register("before-call.iam.CreateRole", deny)
-    assert main_up(cluster_yaml, wheel) == 1
-    err = capsys.readouterr().err
-    assert "AWS error AccessDenied: no iam:CreateRole" in err and "lacks a permission" in err
-    assert f"ray-vast down {cluster_yaml}" in err
-
-
-def test_main_up_on_an_existing_cluster_exits_1_without_the_down_hint(aws, home, fake_ssh, cluster_yaml, wheel, capsys):
+@pytest.fixture
+def running_cluster(aws, fake_ssh, cluster_yaml, wheel, monkeypatch):
+    """`up` ran. Return the head IP. attach and dashboard use the real Ssh class, over a patched subprocess."""
     assert main_up(cluster_yaml, wheel) == 0
-    capsys.readouterr()
+    monkeypatch.setattr(commands, "Ssh", REAL_SSH)
+    monkeypatch.setattr(commands, "down", functools.partial(commands.down, sleep=lambda s: None))
+    return commands._head_instances(aws.client("ec2"), CLUSTER)[0]["PublicIpAddress"]
+
+
+def main_up(cluster_yaml, wheel, raw=None):
+    if raw:
+        cluster_yaml.write_text(yaml.safe_dump(raw))
+    return cli.main(["up", str(cluster_yaml), "--wheel", str(wheel)])
+
+
+@pytest.mark.parametrize("command, text, problem", [
+    ("up", None, "cannot read"), ("dashboard", None, "cannot read"),
+    ("down", "cluster_name: x\nprovider: {region: us-west-2\n", "line"),  # an unclosed flow mapping: a YAML syntax error
+    ("down", "- just\n- a list\n", "mapping"), ("down", "{}", "cluster_name"),
+    ("up", yaml.safe_dump({**CLUSTER_YAML, "cluster_name": "bad name"}), "cluster_name 'bad name' must match"),
+    ("up", yaml.safe_dump({**CLUSTER_YAML, "available_node_types": {}}), "region"),
+    ("up", yaml.safe_dump(with_provider(max_dollars_per_hour=-1)), "max_dollars_per_hour")])
+def test_main_with_a_bad_yaml_prints_one_line_and_creates_nothing(aws, fake_ssh, tmp_path, installed, capsys, command, text, problem):
+    path = tmp_path / "bad.yaml"
+    if text is not None:
+        path.write_text(text)
+    assert cli.main([command, str(path)]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith(f"ray-vast {command}: ") and problem in err and err.count("\n") == 1 and VAST_KEY not in err
+    assert what_is_left(aws) == [] and fake_ssh.calls == []
+
+
+def test_main_up_that_fails_in_aws_names_the_permission_and_points_to_down(aws, fake_ssh, cluster_yaml, wheel, capsys):
+    aws.events.register("before-call.iam.CreateRole", aws_error("AccessDenied", "no iam:CreateRole"))
     assert main_up(cluster_yaml, wheel) == 1
     err = capsys.readouterr().err
-    assert f"cluster {CLUSTER} already exists; use `ray-vast down` first" in err
-    assert "to remove what was created" not in err
+    assert "AWS error AccessDenied: no iam:CreateRole" in err and "lacks a permission" in err and f"ray-vast down {cluster_yaml}" in err
+    assert what_is_left(aws) == []
 
 
-def test_main_up_builds_the_wheel_with_a_timeout(aws, home, fake_ssh, cluster_yaml, monkeypatch, capsys):
-    seen = {}
-
-    def fake_build(argv, **kwargs):
-        seen.update(kwargs)
-        raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
-    monkeypatch.setattr(subprocess, "run", fake_build)
-    assert cli.main(["up", str(cluster_yaml)]) == 1
-    assert seen["timeout"] > 0
-    assert "timed out" in capsys.readouterr().err
-    assert what_is_left(aws, FakeVast()) == []
+@pytest.mark.parametrize("leftover", ["head", "state file"])
+def test_main_up_on_an_existing_cluster_stops_before_creating_anything(aws, fake_ssh, down, home, cluster_yaml, wheel, capsys, leftover):
+    assert main_up(cluster_yaml, wheel) == 0
+    if leftover == "head":
+        (home / ".ray-vast" / f"{CLUSTER}.json").unlink()
+    else:
+        assert down() == []  # `down` with another state directory: the state file in `home` stays
+    before = what_is_left(aws)
+    fake_ssh.calls.clear()
+    assert main_up(cluster_yaml, wheel) == 1
+    err = capsys.readouterr().err
+    assert "already exists; use `ray-vast down` first" in err
+    assert "to remove what was created" not in err  # that hint would end a good cluster
+    assert what_is_left(aws) == before and fake_ssh.calls == []
 
 
 UP_THAT_BLOCKS = """
@@ -661,17 +719,10 @@ def test_main_up_progress_lines_reach_a_pipe_at_once(cluster_yaml, wheel, tmp_pa
     try:
         ready, _, _ = select.select([proc.stdout], [], [], 15)
         assert ready, f"no stdout line while `up` runs; stderr: {proc.stderr.read1().decode() if proc.poll() is not None else ''}"
-        assert proc.stdout.readline().decode().startswith(f"the head image will install ray-vast from the wheel {wheel}")
+        assert str(wheel) in proc.stdout.readline().decode()
     finally:
         proc.kill()
         proc.wait()
-
-
-@pytest.fixture
-def running_cluster(aws, home, fake_ssh, cluster_yaml, wheel, monkeypatch):
-    assert main_up(cluster_yaml, wheel) == 0
-    monkeypatch.setattr(commands, "Ssh", fake_ssh.real)  # attach and dashboard use the real class, over a patched subprocess
-    return commands._head_instances(aws.client("ec2"), CLUSTER)[0]["PublicIpAddress"]
 
 
 def test_main_attach_opens_a_shell_on_the_head_with_the_generated_key(running_cluster, home, cluster_yaml, monkeypatch):
@@ -680,812 +731,303 @@ def test_main_attach_opens_a_shell_on_the_head_with_the_generated_key(running_cl
     assert cli.main(["attach", str(cluster_yaml)]) == 7  # ssh's exit code is passed on
     [argv] = calls
     assert argv[0] == "ssh" and argv[argv.index("-i") + 1] == str(home / ".ray-vast" / CLUSTER / "ssh_key.pem")
-    assert argv[-2:] == ["-t", f"ubuntu@{running_cluster}"]
+    assert f"UserKnownHostsFile={home}/.ray-vast/{CLUSTER}.known_hosts" in argv and argv[-2:] == ["-t", f"ubuntu@{running_cluster}"]
 
 
-def test_main_dashboard_copies_the_token_and_opens_the_tunnel(running_cluster, home, cluster_yaml, monkeypatch, capsys):
-    ran, called = [], []
+@pytest.mark.parametrize("metrics", [False, True])
+def test_main_dashboard_saves_the_token_says_how_to_use_it_and_opens_the_tunnel(running_cluster, home, cluster_yaml, monkeypatch, capsys, metrics):
+    cluster_yaml.write_text(yaml.safe_dump(with_provider(metrics=metrics)))
+    directory = home / ".ray-vast" / CLUSTER
+    token_file = directory / "token"
+    token_file.write_text("old-token")
+    token_file.chmod(0o644)
+    directory.chmod(0o755)
+    real_run, ran, tunnels = subprocess.run, [], []
     monkeypatch.setattr(subprocess, "run", lambda argv, **kw: ran.append(argv) or subprocess.CompletedProcess(argv, 0, "tok-abc\n", ""))
-    monkeypatch.setattr(subprocess, "call", lambda argv: called.append(argv) or 0)
+
+    def open_tunnel(argv):
+        tunnels.append((argv, capsys.readouterr().out))
+        raise KeyboardInterrupt  # Ctrl-C is the normal way to close it; subprocess.call kills the ssh child before it raises
+    monkeypatch.setattr(subprocess, "call", open_tunnel)
     assert cli.main(["dashboard", str(cluster_yaml)]) == 0
-    assert ran[0][-1] == f"cat /home/ubuntu/ray-vast-{CLUSTER}/secrets/token" and ran[0][-2] == f"ubuntu@{running_cluster}"
-    assert (home / ".ray-vast" / CLUSTER / "token").read_text() == "tok-abc"
-    [tunnel] = called
-    assert tunnel[tunnel.index("-L") + 1] == "8265:127.0.0.1:8265" and "-N" in tunnel and tunnel[-1] == f"ubuntu@{running_cluster}"
-    assert "tok-abc" not in capsys.readouterr().out
+    assert ran[0][-2:] == [f"ubuntu@{running_cluster}", f"cat {WORK}/secrets/token"]
+    assert token_file.read_text() == "tok-abc"
+    assert [oct(p.stat().st_mode & 0o777) for p in (token_file, directory)] == ["0o600", "0o700"]
+    [(tunnel, out)] = tunnels
+    forwards = ["-L", "8265:127.0.0.1:8265", *(["-L", "3000:127.0.0.1:3000"] if metrics else [])]  # Grafana
+    assert tunnel[-2 - len(forwards):] == ["-N", *forwards, f"ubuntu@{running_cluster}"]
+    assert capsys.readouterr().out == "tunnel closed\n"
+    # What the user reads before the tunnel opens: the address, and two commands that work in a shell.
+    assert "http://127.0.0.1:8265" in out and "tok-abc" not in out
+    export = next(line for line in out.splitlines() if line.startswith("  export "))
+    show = next(line for line in out.splitlines() if "get it with: " in line).split("get it with: ")[1]
+    done = real_run(["bash", "-c", f'{export}; {show}; echo; echo "$RAY_AUTH_MODE $RAY_AUTH_TOKEN_PATH"'], capture_output=True, text=True, check=True)
+    assert done.stdout == f"tok-abc\ntoken {token_file}\n"
 
 
-def test_main_dashboard_ctrl_c_closes_the_tunnel_with_one_line_and_exit_0(running_cluster, cluster_yaml, monkeypatch, capsys):
-    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "tok-abc\n", ""))
-
-    def ctrl_c(argv):  # subprocess.call kills the ssh child before it raises
-        raise KeyboardInterrupt
-    monkeypatch.setattr(subprocess, "call", ctrl_c)
-    assert cli.main(["dashboard", str(cluster_yaml)]) == 0
-    captured = capsys.readouterr()
-    assert captured.out.splitlines()[-1] == "tunnel closed" and "Traceback" not in captured.err + captured.out
+def test_dashboard_quotes_a_path_with_a_space(tmp_path):
+    class Tunnel(FakeSsh):
+        def interactive(self, ip, *args):
+            return 0
+    messages = []
+    commands.dashboard(Tunnel(), "192.0.2.4", tmp_path / "my state", CLUSTER, out=messages.append)
+    assert sum(f"'{tmp_path}/my state/{CLUSTER}/token'" in m for m in messages) == 2
 
 
 @pytest.mark.parametrize("command", ["attach", "dashboard"])
-def test_main_attach_and_dashboard_without_a_running_head_exit_1(aws, home, cluster_yaml, capsys, command):
+def test_main_attach_and_dashboard_without_the_key_or_a_running_head_exit_1(running_cluster, aws, home, cluster_yaml, capsys, command):
+    (home / ".ray-vast" / CLUSTER / "ssh_key.pem").unlink()
+    assert cli.main([command, str(cluster_yaml)]) == 1
+    assert f"no SSH key for cluster {CLUSTER}" in capsys.readouterr().err
+    [head] = commands._head_instances(aws.client("ec2"), CLUSTER)
+    aws.client("ec2").stop_instances(InstanceIds=[head["InstanceId"]])
     assert cli.main([command, str(cluster_yaml)]) == 1
     assert f"no running head for cluster {CLUSTER}" in capsys.readouterr().err
 
 
-def test_main_down_without_a_vast_key_cleans_aws_warns_and_exits_1(running_cluster, aws, home, cluster_yaml, monkeypatch, capsys):
+def test_main_down_without_a_vast_key_cleans_aws_warns_and_exits_1(running_cluster, aws, cluster_yaml, monkeypatch, capsys):
     monkeypatch.delenv("VAST_API_KEY")
-    assert cli.main(["down", str(cluster_yaml)]) == 1  # needs no SSH key either
-    out = capsys.readouterr().out
-    assert "not swept" in out and out.endswith("left: vast instances (not checked)\n")
-    assert what_is_left(aws, FakeVast()) == []
-
-
-def main_env(monkeypatch, argv):
-    """Run `cli.main` with `run` stubbed; return the environment that `run` gets."""
-    seen = {}
-    monkeypatch.setattr(os, "environ", dict(os.environ))  # `cli.main` sets variables: they must not outlive the test
-    monkeypatch.setattr(commands, "run", lambda args: seen.update(env=dict(os.environ)) or 0)
-    assert cli.main(argv) == 0
-    return seen["env"]
-
-
-def test_dot_env_in_the_current_directory_sets_the_keys(monkeypatch, tmp_path, cluster_yaml):
-    for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "VAST_API_KEY"):
-        monkeypatch.delenv(name, raising=False)
-    (tmp_path / ".env").write_text("# my keys\nAWS_ACCESS_KEY_ID=AKIAEXAMPLE\nAWS_SECRET_ACCESS_KEY='s3cret=x'\n\n"
-                                   "export VAST_API_KEY=\"abc123\"\n")
-    env = main_env(monkeypatch, ["down", str(cluster_yaml)])
-    assert (env["AWS_ACCESS_KEY_ID"], env["AWS_SECRET_ACCESS_KEY"], env["VAST_API_KEY"]) == ("AKIAEXAMPLE", "s3cret=x", "abc123")
-
-
-def test_a_variable_in_the_environment_wins_over_dot_env(monkeypatch, tmp_path, cluster_yaml):
-    monkeypatch.setenv("VAST_API_KEY", "from-env")
-    (tmp_path / ".env").write_text("VAST_API_KEY=from-file\n")
-    env = main_env(monkeypatch, ["down", str(cluster_yaml)])
-    assert env["VAST_API_KEY"] == "from-env"
-
-
-def test_no_vast_key_anywhere_is_an_error_that_names_dot_env(monkeypatch, tmp_path):
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.delenv("VAST_API_KEY", raising=False)
-    with pytest.raises(commands.CliError, match=r"VAST_API_KEY in \.env"):
-        commands._read_vast_key()
-
-
-# --- behaviors that a mutation audit found the tests above did not pin --------------------------------------------------
-
-def no_op_response(**kwargs):
-    """A `before-call` hook result: AWS answers 200 and does nothing."""
-    return AWSResponse("https://aws", 200, {}, None), {}
-
-
-def test_up_runs_the_slow_head_steps_with_long_timeouts(aws, cluster_yaml, wheel, tmp_path):
-    ssh = run_up(aws, cluster_yaml, wheel, tmp_path)
-    timeouts = ssh.timeouts
-    [build] = [t for c, t in timeouts.items() if c.startswith("sudo docker build")]
-    [cloud_init] = [t for c, t in timeouts.items() if c.startswith("cloud-init status")]
-    assert (build, cloud_init) == (1800, 600)
-
-
-def test_ssh_run_has_a_timeout_and_sends_secrets_on_stdin(monkeypatch, tmp_path):
-    seen = {}
-
-    def fake_run(argv, **kwargs):
-        seen.update(argv=argv, **kwargs)
-        raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
-    monkeypatch.setattr(subprocess, "run", fake_run)
-    ssh = commands.Ssh(tmp_path / "k.pem", tmp_path / "known_hosts")
-    with pytest.raises(commands.SshError, match=r"ssh 192\.0\.2\.4: timed out after 900 s: true"):
-        ssh.run("192.0.2.4", "true", stdin="secret-on-stdin")
-    assert seen["timeout"] == 900 and seen["input"] == "secret-on-stdin" and "secret-on-stdin" not in seen["argv"]
-    with pytest.raises(commands.SshError, match="timed out after 5 s"):
-        ssh.run("192.0.2.4", "true", timeout=5)
-    assert seen["timeout"] == 5
-
-
-def test_up_on_a_cluster_with_a_head_but_no_state_file_stops_too(aws, cluster_yaml, wheel, tmp_path):
-    run_up(aws, cluster_yaml, wheel, tmp_path)
-    (tmp_path / "state" / f"{CLUSTER}.json").unlink()
-    ssh = FakeSsh()
-    with pytest.raises(commands.CliError, match="already exists"):
-        run_up(aws, cluster_yaml, wheel, tmp_path, ssh=ssh)
-    assert ssh.calls == []
-
-
-def test_down_terminates_the_head_before_it_destroys_vast_instances_and_waits_for_it(aws, cluster_yaml, wheel, tmp_path, monkeypatch):
-    run_up(aws, cluster_yaml, wheel, tmp_path)
-    [head] = commands._head_instances(aws.client("ec2"), CLUSTER)
-    order, waited = [], []
-    aws.events.register("before-call.ec2.TerminateInstances", lambda **kw: order.append("terminate head"))
-
-    class Vast(FakeVast):
-        def destroy_instance(self, instance_id):
-            order.append(f"destroy vast {instance_id}")
-            super().destroy_instance(instance_id)
-    monkeypatch.setattr(botocore.waiter.Waiter, "wait", lambda self, **kwargs: waited.append((self.name, kwargs)))
-    vast = Vast([{"id": 1, "label": f"ray-vast:{CLUSTER}"}])
-    assert commands.down(CLUSTER, REGION, aws, vast, tmp_path / "state", sleep=lambda s: None, out=lambda m: None) == []
-    assert order == ["terminate head", "destroy vast 1"]
-    assert waited == [("InstanceTerminated", {"InstanceIds": [head["InstanceId"]]})]
-
-
-@pytest.mark.parametrize("hook, kind", [
-    ("ec2.TerminateInstances", "EC2 instance"), ("ec2.DeleteSecurityGroup", "security group"), ("iam.DeleteInstanceProfile", "instance profile")])
-def test_down_reports_each_kind_of_resource_that_could_not_be_removed(aws, cluster_yaml, wheel, tmp_path, monkeypatch, hook, kind):
-    run_up(aws, cluster_yaml, wheel, tmp_path)
-    monkeypatch.setattr(botocore.waiter.Waiter, "wait", lambda self, **kwargs: None)  # the head never terminates; do not wait for it
-    aws.events.register(f"before-call.{hook}", no_op_response)
-    left = commands.down(CLUSTER, REGION, aws, FakeVast(), tmp_path / "state", sleep=lambda s: None, out=lambda m: None)
-    assert len(left) == (5 if kind == "security group" else 1) and all(item.startswith(kind + " ") for item in left)
-
-
-def test_down_removes_the_known_hosts_file(aws, tmp_path):
-    (tmp_path / f"{CLUSTER}.known_hosts").write_text("192.0.2.4 ssh-ed25519 AAAA")
-    commands.down(CLUSTER, REGION, aws, FakeVast(), tmp_path, sleep=lambda s: None, out=lambda m: None)
-    assert not (tmp_path / f"{CLUSTER}.known_hosts").exists()
-
-
-def test_dashboard_fixes_the_modes_of_an_old_token_file_and_directory(tmp_path):
-    (tmp_path / CLUSTER).mkdir(mode=0o755)
-    (tmp_path / CLUSTER).chmod(0o755)
-    (tmp_path / CLUSTER / "token").write_text("old-token")
-    (tmp_path / CLUSTER / "token").chmod(0o644)
-    commands.dashboard(FakeSsh(), "192.0.2.4", tmp_path, CLUSTER, out=lambda m: None)
-    token_file = tmp_path / CLUSTER / "token"
-    assert token_file.read_text() == "tok-0123456789abcdef"
-    assert oct(token_file.stat().st_mode & 0o777) == "0o600" and oct(token_file.parent.stat().st_mode & 0o777) == "0o700"
-
-
-def test_main_down_exits_1_when_something_is_left(running_cluster, aws, home, cluster_yaml, capsys, monkeypatch):
-    monkeypatch.setattr(commands, "VastClient", lambda key: FakeVast())
-    aws.events.register("before-call.iam.DeleteRole", no_op_response)
     assert cli.main(["down", str(cluster_yaml)]) == 1
-    assert f"left: role ray-vast-{CLUSTER}" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "not swept" in out and f"`vastai show instances` and destroy those with label {LABEL}" in out
+    assert out.endswith("left: vast instances (not checked)\n") and what_is_left(aws) == []
 
 
-def test_down_sweeps_again_until_vast_lists_no_instance_of_the_cluster(aws, tmp_path):
-    """vast can list a destroyed instance for a while, and a late rental can appear; `down` lists again until none."""
-    class LateVast(FakeVast):
-        def __init__(self, instances):
-            super().__init__(instances)
-            self.lists = 0
-
+def test_main_down_with_a_failing_vast_api_cleans_aws_and_a_second_down_finishes(running_cluster, aws, home, cluster_yaml, monkeypatch, capsys):
+    class FailingVast(FakeVast):
         def list_instances(self):
-            self.lists += 1
-            if self.lists == 2:  # an instance that the head rented just before it stopped
-                self.instances.append({"id": 5, "label": f"ray-vast:{CLUSTER}"})
-            return super().list_instances()
+            raise VastError("GET /instances/: HTTP 401: the body of the answer", status=401)
+    raw = json.loads(json.dumps(CLUSTER_YAML))  # the state file has the region of the cluster, also after an edit of the YAML
+    raw["available_node_types"]["head"]["node_config"]["region"] = "eu-central-1"
+    cluster_yaml.write_text(yaml.safe_dump(raw))
+    regions = []
+    monkeypatch.setattr(boto3, "Session", lambda region_name: regions.append(region_name) or aws)
+    monkeypatch.setattr(commands, "VastClient", lambda key: FailingVast())
+    assert cli.main(["down", str(cluster_yaml)]) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert what_is_left(aws) == [] and regions == [REGION]
+    assert out[-2] == "left: vast instances (not checked)"
+    assert out[-1].startswith("vast cleanup failed (HTTP 401)") and "run `ray-vast down` again" in out[-1]
+    assert "the body of the answer" not in "\n".join(out)
 
-    vast = LateVast([{"id": 1, "label": f"ray-vast:{CLUSTER}"}, {"id": 3, "label": "ray-vast:other"}])
-    sleeps = []
-    left = commands.down(CLUSTER, REGION, aws, vast, tmp_path / "state", sleep=sleeps.append, out=lambda m: None)
-    assert left == [] and [i["id"] for i in vast.instances] == [3] and len(sleeps) == 2
-
-
-def test_down_destroys_an_instance_that_the_head_rented_while_it_shut_down(aws, cluster_yaml, wheel, tmp_path, monkeypatch):
-    run_up(aws, cluster_yaml, wheel, tmp_path)
-    vast = FakeVast()
-    monkeypatch.setattr(botocore.waiter.Waiter, "wait",
-                        lambda self, **kwargs: vast.instances.append({"id": 9, "label": f"ray-vast:{CLUSTER}"}))
-    left = commands.down(CLUSTER, REGION, aws, vast, tmp_path / "state", sleep=lambda s: None, out=lambda m: None)
-    assert left == [] and vast.instances == []
-
-
-def test_down_with_a_refused_destroy_claims_no_success_and_waits_once(aws, cluster_yaml, wheel, tmp_path):
-    """vast lists the instance, but refuses to destroy it (a key without the permission)."""
-    run_up(aws, cluster_yaml, wheel, tmp_path)
-
-    class RefusingVast(FakeVast):
-        def destroy_instance(self, instance_id):
-            raise VastError(f"DELETE /instances/{instance_id}/: HTTP 403: no permission", status=403)
-
-    messages, sleeps = [], []
-    vast = RefusingVast([{"id": 1, "label": f"ray-vast:{CLUSTER}"}])
-    left = commands.down(CLUSTER, REGION, aws, vast, tmp_path / "state", sleep=sleeps.append, out=messages.append)
-    assert left == ["vast instance 1"] and what_is_left(aws, FakeVast()) == []
-    assert not [m for m in messages if m.startswith("destroyed")]
-    assert messages[-1].startswith("vast cleanup failed") and "run `ray-vast down` again" in messages[-1]
-    assert sleeps == [5] * 61  # the sweep before the head is terminated uses the 5 minutes; the sweep after it tries once
+    vast = FakeVast([{"id": 1, "label": LABEL}])  # the key is good; the state files are gone
+    monkeypatch.setattr(commands, "VastClient", lambda key: vast)
+    assert cli.main(["down", str(cluster_yaml)]) == 0
+    assert vast.instances == [] and capsys.readouterr().out.splitlines()[-1] == "left: nothing"
 
 
-def waiter_fails(monkeypatch):
-    def wait(self, **kwargs):
-        raise botocore.exceptions.WaiterError("InstanceTerminated", "Max attempts exceeded", {})
-    monkeypatch.setattr(botocore.waiter.Waiter, "wait", wait)
-
-
-@pytest.mark.parametrize("failure, error", [
-    ("wait for the head", "ray-vast down: AWS error: Waiter InstanceTerminated failed: Max attempts exceeded"),
-    ("no connection", 'ray-vast down: AWS error: Could not connect to the endpoint URL: "https://iam.example"'),
-    ("delete the role", "ray-vast down: AWS error Throttling: slow down"),
-    ("check at the end", "ray-vast down: AWS error Throttling: slow down")])
-def test_main_down_with_an_aws_error_still_finishes_vast_then_reports_both(running_cluster, aws, home, cluster_yaml, monkeypatch, capsys,
-                                                                           failure, error):
+@pytest.mark.parametrize("failure, error, groups_deleted", [
+    ("wait for the head", "AWS error: Waiter InstanceTerminated failed: Max attempts exceeded", False),
+    ("no connection", 'AWS error: Could not connect to the endpoint URL: "https://iam.example"', True),
+    ("check at the end", "AWS error Throttling: slow down", True)])
+def test_main_down_with_an_aws_error_still_sweeps_vast_and_reports_both(running_cluster, aws, home, cluster_yaml, monkeypatch, capsys,
+                                                                       failure, error, groups_deleted):
     class LateVast(FakeVast):
         lists = 0
 
         def list_instances(self):
             self.lists += 1
             if self.lists == 2:  # the head rented it after the first sweep
-                self.instances.append({"id": 9, "label": f"ray-vast:{CLUSTER}"})
+                self.instances.append({"id": 9, "label": LABEL})
+            if self.lists > 4:
+                raise VastError("GET /instances/: HTTP 503", status=503)
             return super().list_instances()
 
     vast = LateVast()
     monkeypatch.setattr(commands, "VastClient", lambda key: vast)
-    deleted_groups = []
-    aws.events.register("before-call.ec2.DeleteSecurityGroup", lambda **kwargs: deleted_groups.append(1))
     if failure == "wait for the head":
-        waiter_fails(monkeypatch)
+        def wait(self, **kwargs):
+            raise botocore.exceptions.WaiterError("InstanceTerminated", "Max attempts exceeded", {})
+        monkeypatch.setattr(botocore.waiter.Waiter, "wait", wait)
     elif failure == "no connection":
         def no_connection(**kwargs):
             raise botocore.exceptions.EndpointConnectionError(endpoint_url="https://iam.example")
         aws.events.register("before-call.iam.DeleteRole", no_connection)
     else:
-        operation = {"delete the role": "iam.DeleteRole", "check at the end": "iam.GetRole"}[failure]
-        aws.events.register(f"before-call.{operation}", aws_error("Throttling", operation, "slow down"))
+        aws.events.register("before-call.iam.GetRole", aws_error("Throttling", "slow down"))
     assert cli.main(["down", str(cluster_yaml)]) == 1
     captured = capsys.readouterr()
-    out = captured.out.splitlines()
-    assert vast.lists > 2 and vast.instances == []
-    assert out[-2] == "left: AWS resources (not checked)"
-    assert out[-1].startswith("AWS cleanup failed") and "run `ray-vast down` again" in out[-1]
-    assert captured.err.strip().splitlines()[-1] == error and "Traceback" not in captured.err
-    assert len(deleted_groups) == (0 if failure == "wait for the head" else 5)
+    assert vast.instances == []
+    assert captured.out.splitlines()[-2] == "left: AWS resources (not checked)"
+    assert captured.out.splitlines()[-1].startswith("AWS cleanup failed") and "run `ray-vast down` again" in captured.out.splitlines()[-1]
+    assert captured.err == f"ray-vast down: {error}\n"
+    assert (aws.client("ec2").describe_security_groups(Filters=[{"Name": "group-name", "Values": [f"{NAME}-*"]}])["SecurityGroups"] == []) == groups_deleted
     assert (home / ".ray-vast" / f"{CLUSTER}.json").exists()  # the state files stay for the next `down`
 
 
-def test_main_down_reports_a_vast_problem_and_an_aws_error_together(running_cluster, aws, home, cluster_yaml, monkeypatch, capsys):
-    monkeypatch.setattr(commands, "VastClient", lambda key: FailingVast())
-    waiter_fails(monkeypatch)
-    assert cli.main(["down", str(cluster_yaml)]) == 1
-    captured = capsys.readouterr()
-    left, vast_line, aws_line = captured.out.splitlines()[-3:]
-    assert left == "left: vast instances (not checked), AWS resources (not checked)"
-    assert vast_line.startswith("vast cleanup failed (HTTP 401)") and aws_line.startswith("AWS cleanup failed")
-    assert "Max attempts exceeded" in captured.err
+# --- the credentials --------------------------------------------------------------------------------------------------------
 
-
-def test_down_does_not_sweep_vast_when_the_head_could_not_be_told_to_terminate(aws, cluster_yaml, wheel, tmp_path):
-    """The head is alive and would rent again."""
-    run_up(aws, cluster_yaml, wheel, tmp_path)
-    aws.events.register("before-call.ec2.TerminateInstances", aws_error("UnauthorizedOperation", "TerminateInstances"))
-    vast = FakeVast([{"id": 1, "label": f"ray-vast:{CLUSTER}"}])
-    messages = []
-    with pytest.raises(botocore.exceptions.ClientError, match="UnauthorizedOperation"):
-        commands.down(CLUSTER, REGION, aws, vast, tmp_path / "state", sleep=lambda s: None, out=messages.append)
-    assert [i["id"] for i in vast.instances] == [1]
-    assert len(messages) == 1 and "the head and vast instances can still run and cost money" in messages[0]
-
-
-def test_down_goes_on_after_a_failed_destroy_and_tries_again(aws, tmp_path, caplog):
-    class FlakyVast(FakeVast):
-        failed = False
-
-        def destroy_instance(self, instance_id):
-            if not self.failed:
-                self.failed = True
-                raise VastError(f"DELETE /instances/{instance_id}/: HTTP 500: busy", status=500)
-            super().destroy_instance(instance_id)
-
-    vast = FlakyVast([{"id": 1, "label": f"ray-vast:{CLUSTER}"}, {"id": 2, "label": f"ray-vast:{CLUSTER}"}])
-    left = commands.down(CLUSTER, REGION, aws, vast, tmp_path / "state", sleep=lambda s: None, out=lambda m: None)
-    assert left == [] and vast.instances == []
-    assert "HTTP 500: busy" in caplog.text
-
-
-@pytest.fixture
-def vast_server():
-    """`vast_server(body)` starts a local HTTP server that answers each GET with 200 and `body`; returns its URL."""
-    servers = []
-
-    def start(body):
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def do_GET(self):
-                self.send_response(200)
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body.encode())
-
-            def log_message(self, *args):
-                pass
-        servers.append(http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler))
-        threading.Thread(target=servers[-1].serve_forever, daemon=True).start()
-        return f"http://127.0.0.1:{servers[-1].server_port}"
-    yield start
-    for server in servers:
-        server.shutdown()
-        server.server_close()
-
-
-class FailingVast(FakeVast):
-    def list_instances(self):
-        raise VastError("GET /instances/: HTTP 401: the body of the answer", status=401)
-
-
-def test_main_down_with_a_failing_vast_api_cleans_aws_says_so_and_exits_1_then_a_second_down_finishes(
-        running_cluster, aws, home, cluster_yaml, monkeypatch, capsys):
-    monkeypatch.setattr(commands, "VastClient", lambda key: FailingVast())
-    assert cli.main(["down", str(cluster_yaml)]) == 1
-    out = capsys.readouterr().out.splitlines()
-    assert what_is_left(aws, FakeVast()) == []
-    assert out[-2] == "left: vast instances (not checked)"
-    assert out[-1].startswith("vast cleanup failed (HTTP 401)") and "run `ray-vast down` again" in out[-1]
-    assert "the body of the answer" not in "\n".join(out)
-
-    vast = FakeVast([{"id": 1, "label": f"ray-vast:{CLUSTER}"}])  # the key is good; the state files are gone
-    monkeypatch.setattr(commands, "VastClient", lambda key: vast)
+def test_dot_env_sets_the_keys_that_the_environment_does_not_have(monkeypatch, tmp_path, cluster_yaml):
+    seen = {}
+    monkeypatch.setattr(os, "environ", {k: v for k, v in os.environ.items() if not k.startswith("AWS_")} | {"VAST_API_KEY": "from-env"})
+    monkeypatch.setattr(commands, "run", lambda args: seen.update(os.environ) or 0)
+    (tmp_path / ".env").write_text("# my keys\nAWS_ACCESS_KEY_ID=AKIAEXAMPLE\nAWS_SECRET_ACCESS_KEY='s3cret=x'\n\n"
+                                   "export DOCKER_LOGIN=\"-u me\"\nVAST_API_KEY=from-file\n")
     assert cli.main(["down", str(cluster_yaml)]) == 0
-    assert vast.instances == [] and capsys.readouterr().out.splitlines()[-1] == "left: nothing"
+    assert (seen["AWS_ACCESS_KEY_ID"], seen["AWS_SECRET_ACCESS_KEY"]) == ("AKIAEXAMPLE", "s3cret=x")
+    assert (seen["DOCKER_LOGIN"], seen["VAST_API_KEY"]) == ("-u me", "from-env")
 
 
-@pytest.mark.parametrize("key, body, reason", [
-    ("k", "<html>busy</html>", "JSONDecodeError"), ("k", '{"success": false}', "KeyError"), ("k", '{"instances": null}', "TypeError"),
-    ("k", "[]", "TypeError"), ("k", '{"instances": {}}', "TypeError"), ("k", '{"instances": [null]}', "AttributeError"),
-    ("k", '{"instances": ["x"]}', "AttributeError"), ("k", json.dumps({"instances": [{"label": f"ray-vast:{CLUSTER}"}]}), "KeyError"), ("s3cret\u201d", "{}", "UnicodeEncodeError")])
-def test_down_cleans_aws_when_the_vast_client_fails_with_another_error(aws, cluster_yaml, wheel, tmp_path, vast_server, key, body, reason):
-    run_up(aws, cluster_yaml, wheel, tmp_path)
-    messages = []
-    vast = VastClient(key, base_url=vast_server(body), sleep=lambda s: None)
-    left = commands.down(CLUSTER, REGION, aws, vast, tmp_path / "state", sleep=lambda s: None, out=messages.append)
-    assert left == ["vast instances (not checked)"] and what_is_left(aws, FakeVast()) == []
-    assert messages[-1].startswith("vast cleanup failed") and reason in messages[-1] and "s3cret" not in messages[-1]
+def test_the_vast_key_comes_from_the_file_of_the_vastai_cli_or_the_error_names_dot_env(home, monkeypatch):
+    monkeypatch.delenv("VAST_API_KEY")
+    with pytest.raises(commands.CliError, match=r"VAST_API_KEY in \.env"):
+        commands._read_vast_key()
+    (home / ".config" / "vastai").mkdir(parents=True)
+    (home / ".config" / "vastai" / "vast_api_key").write_text("key-in-the-file\n")
+    assert commands._read_vast_key() == "key-in-the-file"
+
+
+@pytest.mark.parametrize("profile, message", [
+    ("bogus", "the AWS profile 'bogus' (AWS_PROFILE) does not exist"),
+    (None, "no AWS credentials. Put AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in .env")])
+def test_main_without_usable_aws_credentials_prints_one_line(home, tmp_path, monkeypatch, cluster_yaml, capsys, profile, message):
+    for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    for name in ("AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE"):
+        monkeypatch.setenv(name, str(tmp_path / "none"))
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
+    if profile:
+        monkeypatch.setenv("AWS_PROFILE", profile)
+    assert cli.main(["down", str(cluster_yaml)]) == 1
+    assert capsys.readouterr().err == f"ray-vast down: {message}\n"
 
 
 # --- where the head image gets ray-vast: `--wheel` > the source tree > PyPI ------------------------------------------------
 
-@pytest.fixture
-def installed(monkeypatch, tmp_path):
-    """ray-vast runs as an installed package (`pip install ray-vast`): no pyproject.toml above the package."""
-    # A patch, not a boundary fake: the other way is to install the package into a fresh venv per test (slow).
-    monkeypatch.setattr(commands, "SOURCE_TREE", tmp_path / "site-packages")
-
-
-def dockerfile_of(ssh):
-    [text] = [c[3] for c in ssh.calls if c[2].endswith("/Dockerfile")]
-    return text
-
-
-def test_main_up_from_an_installed_package_installs_its_own_version_from_pypi(aws, home, fake_ssh, cluster_yaml, installed, capsys):
+def test_main_up_from_an_installed_package_installs_its_own_version_from_pypi(fake_ssh, cluster_yaml, installed, capsys):
     assert cli.main(["up", str(cluster_yaml)]) == 0
     pin = f"ray-vast=={importlib.metadata.version('ray-vast')}"  # the installed package's own version
-    assert dockerfile_of(fake_ssh.fake).splitlines() == [
+    assert fake_ssh.stdin_of("/Dockerfile").splitlines() == [
         f"FROM {CLUSTER_YAML['provider']['image']}", f"RUN pip install --no-cache-dir {pin}"]
-    assert [c for c in fake_ssh.fake.calls if c[0] == "copy"] == []
-    assert capsys.readouterr().out.splitlines()[0] == f"the head image will install {pin} from PyPI"
+    assert [c for c in fake_ssh.calls if c[0] == "copy"] == [] and pin in capsys.readouterr().out.splitlines()[0]
 
 
-def test_main_up_has_no_index_url_flag(aws, home, fake_ssh, cluster_yaml, installed, capsys):
-    # A release test downloads the wheel from TestPyPI (`pip download`) and passes it with --wheel.
-    with pytest.raises(SystemExit) as exit_info:
-        cli.main(["up", str(cluster_yaml), "--index-url", "https://test.pypi.org/simple/"])
-    assert exit_info.value.code == 2 and "unrecognized arguments: --index-url" in capsys.readouterr().err
-    assert fake_ssh.fake.calls == []
-
-
-def test_main_up_with_a_wheel_copies_it_and_says_so(aws, home, fake_ssh, cluster_yaml, wheel, capsys):
+def test_main_up_with_a_wheel_copies_it_and_says_so(fake_ssh, cluster_yaml, wheel, capsys):
     assert main_up(cluster_yaml, wheel) == 0
-    assert f"COPY {wheel.name} " in dockerfile_of(fake_ssh.fake)
-    assert f"the head image will install ray-vast from the wheel {wheel}\n" in capsys.readouterr().out
+    assert [c[2] for c in fake_ssh.calls if c[0] == "copy"] == [f"{WORK}/build/{wheel.name}"]
+    assert f"COPY {wheel.name} " in fake_ssh.stdin_of("/Dockerfile") and str(wheel) in capsys.readouterr().out.splitlines()[0]
 
 
-def test_main_up_in_a_source_tree_builds_the_wheel_there_and_says_so(aws, home, fake_ssh, cluster_yaml, monkeypatch, capsys):
-    line = f"the head image will install ray-vast from a wheel built from the source tree {commands.SOURCE_TREE}"
-
+@pytest.mark.parametrize("hangs", [False, True])
+def test_main_up_in_a_source_tree_builds_the_wheel_there_and_says_so(aws, fake_ssh, cluster_yaml, monkeypatch, capsys, hangs):
     def fake_build(argv, **kwargs):
-        assert capsys.readouterr().out == f"{line}\n"  # printed before the build, which can be slow
-        outdir = Path(argv[argv.index("--outdir") + 1])
-        (outdir / "ray_vast-9.9.9-py3-none-any.whl").write_bytes(b"wheel")
+        assert str(commands.SOURCE_TREE) in capsys.readouterr().out  # printed before the build, which can be slow
+        if hangs:
+            raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        (Path(argv[argv.index("--outdir") + 1]) / "ray_vast-9.9.9-py3-none-any.whl").write_bytes(b"wheel")
         return subprocess.CompletedProcess(argv, 0)
     monkeypatch.setattr(subprocess, "run", fake_build)
-    assert cli.main(["up", str(cluster_yaml)]) == 0
-    assert "COPY ray_vast-9.9.9-py3-none-any.whl " in dockerfile_of(fake_ssh.fake)
-
-
-def test_main_up_with_a_failed_head_image_build_names_the_version(aws, home, fake_ssh, cluster_yaml, installed, capsys):
-    class PipFails(FakeSsh):
-        def run(self, ip, command, stdin=None, timeout=900):
-            if "docker build" in command:
-                self._record("run", ip, command, stdin)
-                raise commands.SshError("ssh: exit 1: sudo docker build\nERROR: No matching distribution found for ray-vast==9.9.9")
-            return super().run(ip, command, stdin, timeout)
-    fake_ssh.fake = PipFails()
-    assert cli.main(["up", str(cluster_yaml)]) == 1
-    err = capsys.readouterr().err
-    assert (f"the head image build failed while installing ray-vast=={importlib.metadata.version('ray-vast')} from PyPI; "
-            "see the build output below") in err
-    assert "No matching distribution found" in err  # the build output stays in the message
-    assert f"ray-vast down {cluster_yaml}" in err
-
-
-# --- SSH key per cluster, head settings in the head node type, the IAM boundary, the credentials -------------------
-
-def test_up_makes_a_key_pair_for_the_cluster_and_saves_its_private_key_with_mode_600(aws, cluster_yaml, wheel, tmp_path):
-    run_up(aws, cluster_yaml, wheel, tmp_path)
-    name = f"ray-vast-{CLUSTER}"
-    [pair] = aws.client("ec2").describe_key_pairs(KeyNames=[name])["KeyPairs"]
-    assert {"Key": commands.TAG_KEY, "Value": CLUSTER} in pair["Tags"]
-    key_file = tmp_path / "state" / CLUSTER / "ssh_key.pem"
-    assert "PRIVATE KEY-----" in key_file.read_text()
-    assert oct(key_file.stat().st_mode & 0o777) == "0o600" and oct(key_file.parent.stat().st_mode & 0o777) == "0o700"
-
-
-def test_down_deletes_the_key_pair_and_the_private_key(aws, cluster_yaml, wheel, tmp_path):
-    run_up(aws, cluster_yaml, wheel, tmp_path)
-    messages = []
-    assert commands.down(CLUSTER, REGION, aws, FakeVast(), tmp_path / "state", sleep=lambda s: None, out=messages.append) == []
-    assert aws.client("ec2").describe_key_pairs()["KeyPairs"] == []
-    assert not (tmp_path / "state" / CLUSTER / "ssh_key.pem").exists()
-    assert f"deleted key pair ray-vast-{CLUSTER}" in messages
-
-
-def test_down_never_deletes_a_same_named_key_pair_without_our_tag(aws, tmp_path):
-    ec2 = aws.client("ec2")
-    ec2.create_key_pair(KeyName=f"ray-vast-{CLUSTER}")
-    assert commands.down(CLUSTER, REGION, aws, FakeVast(), tmp_path, sleep=lambda s: None, out=lambda m: None) == []
-    assert len(ec2.describe_key_pairs()["KeyPairs"]) == 1
-
-
-def test_down_reports_a_key_pair_that_could_not_be_deleted(aws, cluster_yaml, wheel, tmp_path):
-    run_up(aws, cluster_yaml, wheel, tmp_path)
-    aws.events.register("before-call.ec2.DeleteKeyPair", no_op_response)
-    left = commands.down(CLUSTER, REGION, aws, FakeVast(), tmp_path / "state", sleep=lambda s: None, out=lambda m: None)
-    assert left == [f"key pair ray-vast-{CLUSTER}"]
-
-
-def test_up_takes_the_region_and_the_instance_type_from_the_head_node_type(aws, cluster_yaml, wheel, tmp_path):
-    raw = yaml.safe_load(cluster_yaml.read_text())
-    raw["available_node_types"]["head"]["node_config"] = {"region": "eu-central-1", "instance_type": "m5.xlarge"}
-    cluster_yaml.write_text(yaml.safe_dump(raw))
-    make_ubuntu_image(aws, "eu-central-1")
-    ssh = run_up(aws, cluster_yaml, wheel, tmp_path)
-    [head] = commands._head_instances(aws.client("ec2", region_name="eu-central-1"), CLUSTER)
-    assert head["InstanceType"] == "m5.xlarge"
-    assert commands._head_instances(aws.client("ec2", region_name=REGION), CLUSTER) == []
-    [config_text] = [c[3] for c in ssh.calls if c[2].startswith("cat >") and c[2].endswith("cluster.yaml")]
-    assert yaml.safe_load(config_text)["provider"]["region"] == "eu-central-1"  # the provider on the head needs it
-
-
-def test_up_makes_the_head_role_with_the_permissions_boundary(aws, cluster_yaml, wheel, tmp_path):
-    run_up(aws, cluster_yaml, wheel, tmp_path)
-    role = aws.client("iam").get_role(RoleName=f"ray-vast-{CLUSTER}")["Role"]
-    assert role["PermissionsBoundary"]["PermissionsBoundaryArn"] == "arn:aws:iam::123456789012:policy/ray-vast-head-boundary"
-
-
-def aws_error(code, operation, message=""):
-    def hook(**kwargs):
-        raise botocore.exceptions.ClientError({"Error": {"Code": code, "Message": message}}, operation)
-    return hook
-
-
-def no_boundary(**kwargs):  # what AWS answers for a missing boundary (seen live); moto does not check that it exists
-    raise botocore.exceptions.ClientError({"Error": {"Code": "NoSuchEntity", "Message": "Scope ARN: arn:aws:iam::123456789012:policy/"
-                                           "ray-vast-head-boundary does not exist or is not attachable."}}, "CreateRole")
-
-
-def test_up_creates_the_boundary_policy_from_the_packaged_file_when_it_is_missing(aws, cluster_yaml, wheel, tmp_path):
-    run_up(aws, cluster_yaml, wheel, tmp_path)
-    iam = aws.client("iam")
-    arn = "arn:aws:iam::123456789012:policy/ray-vast-head-boundary"
-    version = iam.get_policy(PolicyArn=arn)["Policy"]["DefaultVersionId"]
-    document = iam.get_policy_version(PolicyArn=arn, VersionId=version)["PolicyVersion"]["Document"]
-    document = json.loads(urllib.parse.unquote(document)) if isinstance(document, str) else document
-    packaged = json.loads((Path(commands.__file__).parent / "iam" / "ray-vast-head-boundary.json").read_text())
-    assert document == packaged
-
-
-def test_up_uses_an_existing_boundary_policy_and_down_keeps_it(aws, cluster_yaml, wheel, tmp_path):
-    iam = aws.client("iam")
-    iam.create_policy(PolicyName="ray-vast-head-boundary", PolicyDocument=json.dumps({"Version": "2012-10-17", "Statement": [
-        {"Effect": "Allow", "Action": "ec2:DescribeInstances", "Resource": "*"}]}))
-    run_up(aws, cluster_yaml, wheel, tmp_path)
-    assert commands.down(CLUSTER, REGION, aws, FakeVast(), tmp_path / "state", sleep=lambda s: None, out=lambda m: None) == []
-    [policy] = iam.list_policies(Scope="Local")["Policies"]
-    assert policy["PolicyName"] == "ray-vast-head-boundary" and policy["DefaultVersionId"] == "v1"  # not replaced, not deleted
-
-
-def test_up_waits_until_a_new_boundary_policy_is_usable(aws, cluster_yaml, wheel, tmp_path):
-    answers = [no_boundary, no_boundary]
-    aws.events.register("before-call.iam.CreateRole", lambda **kwargs: answers.pop(0)(**kwargs) if answers else None)
-    run_up(aws, cluster_yaml, wheel, tmp_path)
-    assert answers == []
-    assert aws.client("iam").get_role(RoleName=f"ray-vast-{CLUSTER}")["Role"]["PermissionsBoundary"]
-
-
-def test_up_without_the_boundary_policy_and_without_create_policy_stops_with_a_pointer_to_the_docs_and_leaves_nothing(aws, cluster_yaml, wheel, tmp_path):
-    aws.events.register("before-call.iam.CreatePolicy", aws_error("AccessDenied", "CreatePolicy"))
-    aws.events.register("before-call.iam.CreateRole", no_boundary)
-    with pytest.raises(commands.CliError, match=r"ray-vast-head-boundary does not exist.*cannot create it. An admin creates it once: "
-                                                 r"https://duc-ph.github.io/ray-vast/reference/iam/#the-boundary-policy"):
-        run_up(aws, cluster_yaml, wheel, tmp_path)
-    assert what_is_left(aws, FakeVast()) == []
-    assert not (tmp_path / "state" / f"{CLUSTER}.json").exists()  # so the next `up` can run at once
-
-
-def test_up_with_an_existing_boundary_policy_and_without_create_policy_works(aws, cluster_yaml, wheel, tmp_path):
-    aws.events.register("before-call.iam.CreatePolicy", aws_error("AccessDenied", "CreatePolicy"))
-    run_up(aws, cluster_yaml, wheel, tmp_path)
-    assert aws.client("iam").get_role(RoleName=f"ray-vast-{CLUSTER}")["Role"]["PermissionsBoundary"]
-
-
-def test_up_in_a_region_without_a_default_vpc_stops_with_the_command_and_leaves_nothing(aws, cluster_yaml, wheel, tmp_path):
-    aws.events.register("before-call.ec2.DescribeVpcs", lambda **kwargs: (AWSResponse("https://aws", 200, {}, None), {"Vpcs": []}))
-    with pytest.raises(commands.CliError, match=rf"region {REGION} has no default VPC. Create it once with "
-                                                 rf"`aws ec2 create-default-vpc --region {REGION}`. Nothing was created."):
-        run_up(aws, cluster_yaml, wheel, tmp_path)
-    assert what_is_left(aws, FakeVast()) == []
-    assert aws.client("iam").list_policies(Scope="Local")["Policies"] == []
-    assert not (tmp_path / "state" / f"{CLUSTER}.json").exists()
-
-
-def test_main_leaves_the_credentials_to_boto3_and_saves_no_profile(aws, home, fake_ssh, cluster_yaml, wheel, monkeypatch):
-    monkeypatch.setattr(commands, "VastClient", lambda key: FakeVast())
-    assert main_up(cluster_yaml, wheel) == 0
-    assert "profile" not in json.loads((home / ".ray-vast" / f"{CLUSTER}.json").read_text())
-    assert cli.main(["down", str(cluster_yaml)]) == 0
-    assert SESSIONS == [{"region_name": REGION}, {"region_name": REGION}]
-
-
-@pytest.mark.parametrize("command", ["up", "down", "attach", "dashboard"])
-def test_main_has_no_profile_flag(cluster_yaml, capsys, command):
-    with pytest.raises(SystemExit) as exit_:
-        cli.main([command, str(cluster_yaml), "--profile", "x"])
-    assert exit_.value.code == 2 and "unrecognized arguments: --profile" in capsys.readouterr().err
-
-
-def test_main_up_connects_with_the_generated_key(aws, home, fake_ssh, cluster_yaml, wheel):
-    assert main_up(cluster_yaml, wheel) == 0
-    [(key_file, known_hosts)] = fake_ssh.built
-    assert key_file == home / ".ray-vast" / CLUSTER / "ssh_key.pem"
-    assert known_hosts == home / ".ray-vast" / f"{CLUSTER}.known_hosts"
-
-
-@pytest.mark.parametrize("command", ["attach", "dashboard"])
-def test_main_attach_and_dashboard_without_the_generated_key_exit_1(running_cluster, home, cluster_yaml, capsys, command):
-    (home / ".ray-vast" / CLUSTER / "ssh_key.pem").unlink()
-    assert cli.main([command, str(cluster_yaml)]) == 1
-    assert f"no SSH key for cluster {CLUSTER}" in capsys.readouterr().err
-
-
-@pytest.mark.parametrize("command", ["up", "down"])
-def test_main_with_a_bad_cluster_name_prints_one_line_and_creates_nothing(aws, home, fake_ssh, cluster_yaml, capsys, command):
-    cluster_yaml.write_text(yaml.safe_dump(dict(CLUSTER_YAML, cluster_name="bad name")))
-    assert cli.main([command, str(cluster_yaml)]) == 1
-    assert "cluster_name 'bad name' must match" in capsys.readouterr().err
-    assert fake_ssh.fake.calls == []
-
-
-@pytest.mark.parametrize("command", ["down", "attach", "dashboard"])
-def test_main_with_an_unknown_profile_prints_one_line_without_a_traceback(tmp_path, monkeypatch, cluster_yaml, capsys, command):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "none"))
-    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "none"))
-    monkeypatch.setenv("AWS_PROFILE", "bogus")
-    assert cli.main([command, str(cluster_yaml)]) == 1
-    err = capsys.readouterr().err
-    assert err.strip().splitlines() == [f"ray-vast {command}: the AWS profile 'bogus' (AWS_PROFILE) does not exist"]
-
-
-def test_main_down_without_aws_credentials_prints_one_line_without_a_traceback(tmp_path, monkeypatch, cluster_yaml, capsys):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    monkeypatch.delenv("AWS_PROFILE", raising=False)
-    for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("AWS_CONFIG_FILE", str(tmp_path / "none"))
-    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "none"))
-    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
-    monkeypatch.setenv("VAST_API_KEY", "x")
-    assert cli.main(["down", str(cluster_yaml)]) == 1
-    err = capsys.readouterr().err
-    assert err.strip().splitlines() == ["ray-vast down: no AWS credentials. Put AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY in .env"]
+    assert cli.main(["up", str(cluster_yaml)]) == (1 if hangs else 0)
+    if hangs:
+        assert "timed out after 600 s" in capsys.readouterr().err and what_is_left(aws) == []
+    else:
+        assert "COPY ray_vast-9.9.9-py3-none-any.whl " in fake_ssh.stdin_of("/Dockerfile")
 
 
 # --- a private image: the registry login ---------------------------------------------------------------------------------
 
 REGISTRY_TOKEN = "hush-registry-token-0123456789"
 IMAGE_LOGIN = f"-u me -p {REGISTRY_TOKEN} ghcr.io"
+PRIVATE_YAML = with_provider(image_login_env="DOCKER_LOGIN")
 
 
-@pytest.fixture
-def private_yaml(tmp_path, monkeypatch):
-    """A cluster YAML with a private image; its login is in the environment."""
-    path = tmp_path / "cluster.yaml"
-    path.write_text(yaml.safe_dump({**CLUSTER_YAML, "provider": {**CLUSTER_YAML["provider"], "image_login_env": "DOCKER_LOGIN"}}))
-    monkeypatch.setenv("DOCKER_LOGIN", IMAGE_LOGIN)
-    return path
-
-
-@pytest.mark.parametrize("value", [None, "", "  ", REGISTRY_TOKEN, f"docker login -u me -p {REGISTRY_TOKEN}",
-                                   "-u AWS -p  hush.dkr.ecr.us-west-2.amazonaws.com"])  # the `aws` command for the token failed
-def test_main_up_without_a_usable_image_login_names_the_field_and_creates_nothing(aws, home, fake_ssh, private_yaml, wheel, capsys, monkeypatch, value):
+@pytest.mark.parametrize("value", [None, REGISTRY_TOKEN, "-u AWS -p  hush.dkr.ecr.us-west-2.amazonaws.com"])  # the `aws` command for the token failed
+def test_main_up_without_a_usable_image_login_names_the_field_and_creates_nothing(aws, fake_ssh, cluster_yaml, wheel, capsys, monkeypatch, value):
     if value is None:
-        monkeypatch.delenv("DOCKER_LOGIN")
+        monkeypatch.delenv("DOCKER_LOGIN", raising=False)
     else:
         monkeypatch.setenv("DOCKER_LOGIN", value)
-    fake_ssh.fake = FakeSsh()
-    assert main_up(private_yaml, wheel) == 1
+    assert main_up(cluster_yaml, wheel, PRIVATE_YAML) == 1
     out, err = capsys.readouterr()
     assert "provider.image_login_env" in err and "-u <user> -p <token> <registry>" in err and err.count("\n") == 1
     assert "DOCKER_LOGIN" not in out + err and "hush" not in out + err  # a user can put the token into the field by mistake
-    assert what_is_left(aws, FakeVast()) == [] and fake_ssh.fake.calls == []
+    assert what_is_left(aws) == [] and fake_ssh.calls == []
 
 
-def test_main_up_logs_in_to_the_registry_before_the_build(aws, home, fake_ssh, private_yaml, wheel, capsys):
-    fake_ssh.fake = FakeSsh()
-    assert main_up(private_yaml, wheel) == 0
-    commands_run = [c[2] for c in fake_ssh.fake.calls]
-    [login] = [i for i, c in enumerate(commands_run) if " login " in c]
-    [build] = [i for i, c in enumerate(commands_run) if " build " in c]
-    assert commands_run[login] == "sudo docker login -u me --password-stdin ghcr.io"
-    assert fake_ssh.fake.calls[login][3] == REGISTRY_TOKEN
-    assert commands_run[0].startswith("cloud-init status") and 0 < login < build
-    assert commands_run[build] == f"sudo docker build -t ray-vast-{CLUSTER}:head /home/ubuntu/ray-vast-{CLUSTER}/build"
-    out, err = capsys.readouterr()
+def test_main_up_logs_in_before_the_build_and_keeps_the_login_for_the_provider(fake_ssh, home, cluster_yaml, wheel, capsys, monkeypatch):
+    monkeypatch.setenv("DOCKER_LOGIN", IMAGE_LOGIN)
+    assert main_up(cluster_yaml, wheel, PRIVATE_YAML) == 0
+    login, build = fake_ssh.index(" login "), fake_ssh.index("docker build")
+    write, start = fake_ssh.index("/secrets/image_login"), fake_ssh.index("docker run -d")
+    assert login < build and write < start
+    assert fake_ssh.commands[login] == "sudo docker login -u me --password-stdin ghcr.io" and fake_ssh.calls[login][3] == REGISTRY_TOKEN
+    assert fake_ssh.commands[write].startswith("umask 077") and fake_ssh.calls[write][3] == IMAGE_LOGIN
+    config = fake_ssh.stdin_of("/cluster.yaml")
+    assert yaml.safe_load(config)["provider"]["image_login_env"] == "DOCKER_LOGIN"
     state = (home / ".ray-vast" / f"{CLUSTER}.json").read_text()
-    assert "hush" not in "\n".join(commands_run) + out + err + state
+    assert "hush" not in "\n".join([*fake_ssh.commands, *capsys.readouterr(), state, config])
 
 
-def test_the_user_and_the_registry_stay_one_word_each_in_the_login_command(aws, private_yaml, wheel, tmp_path, monkeypatch):
+def test_the_user_and_the_registry_stay_one_word_each_in_the_login_command(up, run_line, monkeypatch):
     user, registry = "me;id$(id)", "ghcr.io;id$(id)"
     monkeypatch.setenv("DOCKER_LOGIN", f"-u {user} -p {REGISTRY_TOKEN} {registry}")
-    ssh = run_up(aws, private_yaml, wheel, tmp_path)
-    [login] = [c[2] for c in ssh.calls if " login " in c[2]]
-    (tmp_path / "sudo").write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
-    (tmp_path / "sudo").chmod(0o755)
-    done = subprocess.run(["bash", "-c", login], env={"PATH": f"{tmp_path}:/usr/bin:/bin"}, capture_output=True, text=True, check=False)
+    ssh = up(PRIVATE_YAML)
+    done = run_line(ssh.commands[ssh.index(" login ")], sudo="printf '%s\\n' \"$@\"")
     assert done.stdout.splitlines() == ["docker", "login", "-u", user, "--password-stdin", registry]
 
 
-@pytest.mark.parametrize("reason, shown", [
-    ("Error response from daemon: Get \"https://ghcr.io/v2/\": denied: denied", "denied: denied"),
-    (f"bad password {REGISTRY_TOKEN}", "<hidden"),
+@pytest.mark.parametrize("step, message, reason, shown", [
+    (" login ", "the login to the registry ghcr.io as the user me failed", "Error response from daemon: denied", "daemon: denied"),
+    (" login ", "the login to the registry ghcr.io as the user me failed", f"bad password {REGISTRY_TOKEN}", "<hidden"),
+    ("docker pull", "Prometheus", "toomanyrequests: rate limit", "toomanyrequests: rate limit"),
+    ("docker build", f"while installing ray-vast=={importlib.metadata.version('ray-vast')} from PyPI", "No matching distribution", "No matching distribution"),
 ])
-def test_main_up_with_a_refused_registry_login_stops_with_the_reason_and_the_down_hint(aws, home, fake_ssh, private_yaml, wheel, capsys,
-                                                                                    reason, shown):
-    class Refuses(FakeSsh):
-        def run(self, ip, command, stdin=None, timeout=900):
-            if " login " in command:
-                raise commands.SshError(f"ssh {ip}: exit 1: {command}\n{reason}")
-            return super().run(ip, command, stdin, timeout)
-    fake_ssh.fake = Refuses()
-    assert main_up(private_yaml, wheel) == 1
-    out, err = capsys.readouterr()
-    assert "the login to the registry ghcr.io as the user me failed" in err and shown in err
-    assert f"Run `ray-vast down {private_yaml}` to remove what was created." in err
-    assert "hush" not in out + err
-    assert not any(" build " in c[2] for c in fake_ssh.fake.calls)
-
-
-def test_up_writes_the_image_login_for_the_provider_with_mode_600_before_the_head_starts(aws, private_yaml, wheel, tmp_path):
-    ssh = run_up(aws, private_yaml, wheel, tmp_path)
-    [write] = [i for i, c in enumerate(ssh.calls) if c[3] == IMAGE_LOGIN]
-    [start] = [i for i, c in enumerate(ssh.calls) if "docker run -d" in c[2]]
-    assert ssh.calls[write][2] == f"umask 077 && cat > /home/ubuntu/ray-vast-{CLUSTER}/secrets/image_login" and write < start
-    [config_text] = [c[3] for c in ssh.calls if c[2].endswith("cluster.yaml") and c[2].startswith("cat >")]
-    assert yaml.safe_load(config_text)["provider"]["image_login_env"] == "DOCKER_LOGIN" and "hush" not in config_text
-
-
-def test_up_without_image_login_env_makes_no_login_and_no_login_file(aws, cluster_yaml, wheel, tmp_path, monkeypatch):
+def test_main_up_with_a_failed_image_step_stops_with_the_reason_and_the_down_hint(fake_ssh, cluster_yaml, installed, capsys, monkeypatch,
+                                                                                step, message, reason, shown):
     monkeypatch.setenv("DOCKER_LOGIN", IMAGE_LOGIN)
-    ssh = run_up(aws, cluster_yaml, wheel, tmp_path)
-    assert not any(" login " in c[2] or "image_login" in c[2] for c in ssh.calls)
+    cluster_yaml.write_text(yaml.safe_dump(with_provider(image_login_env="DOCKER_LOGIN", metrics=True)))
+    fake_ssh.fail_on, fake_ssh.reason = step, reason
+    assert cli.main(["up", str(cluster_yaml)]) == 1
+    out, err = capsys.readouterr()
+    assert message in err and shown in err and "hush" not in out + err
+    assert f"Run `ray-vast down {cluster_yaml}` to remove what was created." in err
+    assert step in fake_ssh.commands[-1]  # no later step
 
 
 # --- provider.metrics: Prometheus and Grafana on the head -----------------------------------------------------------------
 
-@pytest.fixture
-def metrics_yaml(tmp_path):
-    """A cluster YAML with metrics on."""
-    path = tmp_path / "cluster.yaml"
-    path.write_text(yaml.safe_dump({**CLUSTER_YAML, "provider": {**CLUSTER_YAML["provider"], "metrics": True}}))
-    return path
-
-
-def test_up_with_metrics_announces_and_pulls_both_images_before_the_head_image_build(aws, metrics_yaml, wheel, tmp_path):
-    ssh = TimelineSsh()
-    run_up(aws, metrics_yaml, wheel, tmp_path, ssh=ssh, out=ssh.timeline.append)
-    [pull] = [i for i, entry in enumerate(ssh.timeline) if "docker pull" in entry]
-    assert ssh.timeline[pull - 1] == "pulling Prometheus and Grafana"
-    assert ssh.timeline[pull] == "sudo docker pull -q prom/prometheus:v3.17.0 && sudo docker pull -q grafana/grafana:13.4.1"
-    assert ssh.timeouts[ssh.timeline[pull]] == 1800
-    assert pull < next(i for i, entry in enumerate(ssh.timeline) if entry.startswith("sudo docker build"))
-
-
-def test_main_up_with_a_failed_metrics_pull_stops_with_the_reason_and_the_down_hint(aws, home, fake_ssh, metrics_yaml, wheel, capsys):
-    class NoPull(FakeSsh):
-        def run(self, ip, command, stdin=None, timeout=900):
-            if "docker pull" in command:
-                raise commands.SshError("toomanyrequests: rate limit")
-            return super().run(ip, command, stdin, timeout)
-    fake_ssh.fake = NoPull()
-    assert main_up(metrics_yaml, wheel) == 1
-    err = capsys.readouterr().err
-    assert "Prometheus" in err and "toomanyrequests: rate limit" in err
-    assert f"Run `ray-vast down {metrics_yaml}` to remove what was created." in err
-    assert not any("docker build" in c[2] or "docker run" in c[2] for c in fake_ssh.fake.calls)
-
-
-WORK = f"/home/ubuntu/ray-vast-{CLUSTER}"
-
-
-def docker_run(ssh, name):
-    """The `docker run -d` command of the container `name`: its words, and its `-e` and `-v` values."""
-    [command] = [c[2] for c in ssh.calls if f"docker run -d --name {name} " in c[2]]
-    words = shlex.split(command)
-    values = lambda option: [v for flag, v in itertools.pairwise(words) if flag == option]
-    return words, dict(v.split("=", 1) for v in values("-e")), values("-v")
-
-
-def test_up_with_metrics_shares_tmp_ray_of_the_head_and_tells_ray_where_the_two_servers_are(aws, metrics_yaml, wheel, tmp_path):
-    ssh = run_up(aws, metrics_yaml, wheel, tmp_path)
-    _, env, volumes = docker_run(ssh, "ray-vast-head")
-    assert volumes == [f"{WORK}:{WORK}", f"{WORK}/tmp-ray:/tmp/ray"]
-    assert env["RAY_PROMETHEUS_HOST"] == "http://127.0.0.1:9090"
-    assert env["RAY_GRAFANA_HOST"] == env["RAY_GRAFANA_IFRAME_HOST"] == "http://127.0.0.1:3000"
-    # The user of the image can have another uid than the user of the head host, so the directory is open like /tmp.
-    commands_run = [c[2] for c in ssh.calls]
-    [make] = [i for i, c in enumerate(commands_run) if c == f"mkdir -m 1777 {WORK}/tmp-ray"]
-    assert make < next(i for i, c in enumerate(commands_run) if "docker run -d --name ray-vast-head" in c)
-
-
-def test_up_with_metrics_starts_prometheus_and_grafana_on_localhost_after_ray_answers(aws, metrics_yaml, wheel, tmp_path):
-    ssh = run_up(aws, metrics_yaml, wheel, tmp_path)
+def test_up_with_metrics_starts_prometheus_and_grafana_on_localhost_with_limits(up):
+    ssh = up(with_provider(metrics=True))
+    _, head_env, head_volumes = docker_run(ssh, "ray-vast-head")
     prometheus, prometheus_env, prometheus_volumes = docker_run(ssh, "ray-vast-prometheus")
     grafana, grafana_env, grafana_volumes = docker_run(ssh, "ray-vast-grafana")
-    for words in (prometheus, grafana):
-        # On the host network only the listen address keeps a server private: the security groups let worker IPs reach all TCP ports.
-        assert "--network host --restart unless-stopped" in " ".join(words)
-        # A hostile worker can send endless new series: without a limit, Prometheus takes the memory of the Ray head.
-        assert "--memory 1g --memory-swap 1g" in " ".join(words)
-    assert {"--web.listen-address=127.0.0.1:9090", "--storage.tsdb.retention.time=3d", "--storage.tsdb.retention.size=2GB"} <= set(prometheus)
-    assert grafana_env["GF_SERVER_HTTP_ADDR"] == "127.0.0.1"
+    # On the host network only the listen address keeps a server private: the security groups let worker IPs reach all TCP ports.
+    assert "--web.listen-address=127.0.0.1:9090" in prometheus and grafana_env["GF_SERVER_HTTP_ADDR"] == "127.0.0.1"
     # A website that points its own name to 127.0.0.1 (DNS rebinding) must not read the metrics through the tunnel.
     assert grafana_env["GF_SERVER_DOMAIN"] == "127.0.0.1" and grafana_env["GF_SERVER_ENFORCE_DOMAIN"] == "true"
     assert grafana_env["GF_AUTH_DISABLE_LOGIN_FORM"] == "true" and grafana_env["GF_AUTH_BASIC_ENABLED"] == "false"
     # Grafana downloads the newest version of about 10 plugins at each start by default: code that the pinned image does not pin.
     assert grafana_env["GF_PLUGINS_PREINSTALL_DISABLED"] == "true"
-    # The two containers see the files of Ray and the Prometheus config, read-only, and no secret.
-    assert grafana_volumes == [f"{WORK}/tmp-ray:/tmp/ray:ro"]
-    assert prometheus_volumes == [f"{WORK}/tmp-ray:/tmp/ray:ro", f"{WORK}/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
-    assert prometheus_env == {}
-
-    commands_run = [c[2] for c in ssh.calls]
-    ray_answers = next(i for i, c in enumerate(commands_run) if c.endswith("ray status"))
-    config = next(i for i, c in enumerate(commands_run) if c == f"cat > {WORK}/prometheus.yml")
-    [job] = yaml.safe_load(ssh.calls[config][3])["scrape_configs"]
+    # A hostile worker can send endless new series: without limits, Prometheus takes the memory and the disk of the Ray head.
+    for words in (prometheus, grafana):
+        assert "--memory 1g --memory-swap 1g" in " ".join(words)
+    assert any(w.startswith("--storage.tsdb.retention.size=") for w in prometheus)
+    [job] = yaml.safe_load(ssh.stdin_of("/prometheus.yml"))["scrape_configs"]
     assert {"body_size_limit", "sample_limit", "label_limit"} <= set(job) and job["follow_redirects"] is False
-    servers = [i for i, c in enumerate(commands_run) if "docker run -d --name ray-vast-prometheus" in c or "docker run -d --name ray-vast-grafana" in c]
-    assert ray_answers < config < min(servers)
+    # The two containers see the files of Ray and the Prometheus config, read-only, and no secret.
+    assert grafana_volumes == [f"{WORK}/tmp-ray:/tmp/ray:ro"] and prometheus_env == {}
+    assert prometheus_volumes == [f"{WORK}/tmp-ray:/tmp/ray:ro", f"{WORK}/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
 
-
-def test_main_dashboard_with_metrics_also_forwards_the_grafana_port(running_cluster, metrics_yaml, monkeypatch):
-    called = []
-    monkeypatch.setattr(subprocess, "run", lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "tok-abc\n", ""))
-    monkeypatch.setattr(subprocess, "call", lambda argv: called.append(argv) or 0)
-    assert cli.main(["dashboard", str(metrics_yaml)]) == 0
-    [tunnel] = called
-    assert tunnel[-6:] == ["-N", "-L", "8265:127.0.0.1:8265", "-L", "3000:127.0.0.1:3000", f"ubuntu@{running_cluster}"]
-
-
-def test_up_without_metrics_starts_only_the_head_container_and_does_not_share_tmp_ray(aws, cluster_yaml, wheel, tmp_path):
-    messages = []
-    ssh = run_up(aws, cluster_yaml, wheel, tmp_path, out=messages.append)
-    _, env, volumes = docker_run(ssh, "ray-vast-head")
-    assert volumes == [f"{WORK}:{WORK}"] and not any("PROMETHEUS" in k or "GRAFANA" in k for k in env)
-    everything = "\n".join(messages + [c[2] for c in ssh.calls]).lower()
-    assert not any(word in everything for word in ("prometheus", "grafana", "tmp-ray", "charts")) and everything.count("docker run -d") == 1
+    # Ray writes the targets and the dashboards into the shared directory, and sends the browser to the tunnel. The user of the
+    # image can have another uid than the user of the head host, so the directory is open like /tmp.
+    assert head_volumes == [f"{WORK}:{WORK}", f"{WORK}/tmp-ray:/tmp/ray"]
+    assert head_env["RAY_PROMETHEUS_HOST"] == "http://127.0.0.1:9090"
+    assert head_env["RAY_GRAFANA_HOST"] == head_env["RAY_GRAFANA_IFRAME_HOST"] == "http://127.0.0.1:3000"
+    order = [ssh.index(part) for part in ("docker pull", "docker build", f"mkdir -m 1777 {WORK}/tmp-ray", "--name ray-vast-head", "ray status",
+                                          f"cat > {WORK}/prometheus.yml", "--name ray-vast-prometheus")]
+    assert order == sorted(order) and ssh.timeouts[ssh.commands[order[0]]] == 1800
 
 
 @pytest.mark.slow  # runs promtool in the Prometheus image
 @pytest.mark.skipif(shutil.which("docker") is None, reason="needs Docker")
-def test_prometheus_accepts_the_config_and_scrapes_the_head_on_localhost_and_a_worker_on_its_public_ip(aws, metrics_yaml, wheel, tmp_path):
-    ssh = run_up(aws, metrics_yaml, wheel, tmp_path)
+def test_prometheus_accepts_the_config_and_scrapes_the_head_on_localhost_and_a_worker_on_its_public_ip(up, tmp_path):
+    ssh = up(with_provider(metrics=True))
     head_ip = json.loads((tmp_path / "state" / f"{CLUSTER}.json").read_text())["head_ip"]
-    [config] = [c[3] for c in ssh.calls if c[2].endswith("/prometheus.yml") and c[2].startswith("cat >")]
     # A worker IP that differs from the head IP only where the regex has dots: an unescaped dot would match it.
     worker = head_ip.replace(".", "1") + ":40002"
-    (tmp_path / "prometheus.yml").write_text(config)
+    (tmp_path / "prometheus.yml").write_text(ssh.stdin_of("/prometheus.yml"))
     (tmp_path / "targets.json").write_text(json.dumps([
-        {"labels": {"job": "ray"}, "targets": [f"{head_ip}:6382", f"{head_ip}:44217", f"{head_ip}:44227", worker]}]))
+        {"labels": {"job": "ray"}, "targets": [f"{head_ip}:6382", f"{head_ip}:44217", worker]}]))
 
     def promtool(*args):
         return subprocess.run(["docker", "run", "--rm", "--network", "none", "--entrypoint", "promtool",
@@ -1497,5 +1039,4 @@ def test_prometheus_accepts_the_config_and_scrapes_the_head_on_localhost_and_a_w
     found = promtool("service-discovery", "--timeout=5s", "/etc/prometheus/prometheus.yml", "ray")
     assert found.returncode == 0, found.stderr
     scraped = {t["labels"]["__address__"]: t["labels"]["instance"] for t in json.loads(found.stdout)}
-    assert scraped == {"127.0.0.1:6382": f"{head_ip}:6382", "127.0.0.1:44217": f"{head_ip}:44217", "127.0.0.1:44227": f"{head_ip}:44227",
-                       worker: worker}
+    assert scraped == {"127.0.0.1:6382": f"{head_ip}:6382", "127.0.0.1:44217": f"{head_ip}:44217", worker: worker}

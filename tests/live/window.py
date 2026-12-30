@@ -11,8 +11,6 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-from ray_vast.provider import FAILED_STATUSES, PENDING_STATUSES
-
 # Python logging writes the local time of the head container (the rayproject/ray images set TZ=America/Los_Angeles).
 LINE = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d),(\d{3})\s+(\w+) (\S+) -- (.*)$")
 # Each kind: the start of the message of its line (provider.py, head_server.py, Ray's node_provider.py and util.py).
@@ -21,19 +19,17 @@ KINDS = {
     "hairpin_skip": re.compile(r"create \d+ x (?P<node_type>\S+): skipped the offers on public IP (?P<ip>\S+): no hairpin NAT"),
     "enrolled": re.compile(r"enrolled instance (?P<instance>\d+) \(machine (?P<machine>\d+), ip (?P<ip>[\d.]+)\) into (?P<slot>\S+)"),
     "ending": re.compile(r"ending instance (?P<instance>\d+) \(machine (?P<machine>\S+), ip (?P<ip>\S+)\): (?P<reason>.*)"),
-    "refused": re.compile(r"enroll refused for instance (?P<instance>\d+) from (?P<ip>\S+): (?P<reason>.*)"),
     "destroy_request": re.compile(r"worker (?P<instance>\d+) asks to be destroyed: (?P<reason>.*)"),
-    "process_limit": re.compile(r"worker (?P<slot>\S+) \(instance (?P<instance>\d+), ip (?P<ip>\S+)\) is at its process limit: "
-                                r"(?P<refused>\d+) refused forks/threads \(\+(?P<refused_new>\d+)\), pids (?P<pids>\d+) of (?P<pids_max>\d+), "
-                                r"worker ports in use (?P<ports_in_use>\d+) of (?P<ports_total>\d+)\. (?P<advice>.*?) See (?P<docs>\S+)$"),
+    "process_limit": re.compile(r"worker \S+ \(instance (?P<instance>\d+), ip \S+\) is at its process limit: "
+                                r"(?P<refused>\d+) refused forks/threads \(\+(?P<refused_new>\d+)\), pids \S+ of \S+, "
+                                r"worker ports in use (?P<ports_in_use>\d+) of (?P<ports_total>\d+)\. "),
     "unknown_status": re.compile(r"reconcile: unknown vast actual_status (?P<status>.*) \(treated as pending\)"),
     "launch_failed": re.compile(r"Failed to launch (?P<count>\d+) nodes of type (?P<node_type>\S+): (?P<reason>.*)"),
     "legacy_field": re.compile(r"Dropping the empty legacy field (?P<name>\w+)\."),
 }
 # The cause of an `ending` line, from the start of its reason (the reasons of provider.py and head_server.py).
-CAUSES = {"its request has no free slot left": "no_free_slot", "terminated by the autoscaler": "autoscaler",
-          "not running with an IP after ": "pull_limit", "instance is gone from vast": "gone_from_vast",
-          "not enrolled ": "enroll_timeout", "no hairpin NAT on public IP ": "no_hairpin"}
+CAUSES = {"not running with an IP after ": "pull_limit", "instance is gone from vast": "gone_from_vast",
+          "no hairpin NAT on public IP ": "no_hairpin"}
 
 
 def _value(text):
@@ -61,14 +57,12 @@ class Event:
 
     @property
     def cause(self):
-        """For an `ending`: no_free_slot, autoscaler, pull_limit, gone_from_vast, enroll_timeout, no_hairpin or other."""
+        """For an `ending`: pull_limit, gone_from_vast, no_hairpin or other."""
         return next((c for start, c in CAUSES.items() if (self.reason or "").startswith(start)), "other")
 
 
-def events(lines, zone, kind=None, instances=None):
-    """The events of these head log lines, in log order; `zone`: the time zone of the head (a name or a ZoneInfo); `kind`:
-    only that kind; `instances`: only the events of these vast instance IDs. A line without a log time is no event."""
-    zone = zone if isinstance(zone, ZoneInfo) else ZoneInfo(zone.lstrip(":") or "UTC")
+def _events(lines, zone, kind, instances):
+    """The events of these head log lines, in log order. `zone`: the time zone of the head (a ZoneInfo)."""
     wanted = None if instances is None else {int(i) for i in instances}
     found = []
     for line in lines:
@@ -95,7 +89,7 @@ class Window:
         self.head, self.clock = head, clock
         self.opened = clock.time()
         self.start_line = 1 if from_start else head.monitor_log_length() + 1
-        self.zone = head.head_time_zone()
+        self.zone = ZoneInfo(head.head_time_zone().lstrip(":") or "UTC")
         self._listings = []
 
     def lines(self):
@@ -103,9 +97,10 @@ class Window:
         return self.head.monitor_log(self.start_line)
 
     def events(self, kind=None, instances=None, lines=None):
-        """The events since the window opened (module `events`, in the head's time zone); `lines`: read these head log
-        lines instead (for example the output of a documented grep)."""
-        return events(self.lines() if lines is None else lines, self.zone, kind, instances)
+        """The events since the window opened. `kind`: only that kind; `instances`: only the events of these vast instance
+        IDs; `lines`: read these head log lines instead (for example the output of a documented grep). A line without a
+        log time is no event."""
+        return _events(self.lines() if lines is None else lines, self.zone, kind, instances)
 
     # --- vast ----------------------------------------------------------------------------------------------------------
     def vast_now(self):
@@ -141,13 +136,3 @@ class Window:
                    if any(s == "running" for _, s in seen)}
         enrolled = {e.instance: e.t for e in self.events("enrolled")}
         return {iid: round(t - running[iid], 1) for iid, t in enrolled.items() if iid in running}
-
-
-def phase(status):
-    """The phase of a vast `actual_status` as the provider treats it: running, pending (the provider waits), failed (the
-    provider ends the instance) or unknown (the provider logs it once and waits)."""
-    if status == "running":
-        return "running"
-    if status in PENDING_STATUSES:
-        return "pending"
-    return "failed" if status in FAILED_STATUSES else "unknown"
