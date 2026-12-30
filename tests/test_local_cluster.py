@@ -18,7 +18,7 @@ def test_scale_up_three_workers_with_k_2_runs_the_battery_then_idle_scale_down_t
     out = cluster.run_driver("battery_subset.py", 3)
     result = json.loads(out.split("BATTERY_JSON ", 1)[1].splitlines()[0])
     assert result["workers"] == 3, result
-    assert result["tasks_on_nodes"] == 3, result
+    assert result["tasks_on_nodes"] == 3 and result["secrets_in_tasks"] == [], result
     assert result["actors_ping"] == [1, 1, 1], result
     assert result["head_to_worker"] == [True] * 3 and result["worker_to_head"] == [True] * 3, result
     assert result["worker_to_worker"] == [True] * 3, result

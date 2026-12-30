@@ -1,6 +1,6 @@
 """A fake vast.ai HTTP server that runs each rented "instance" as a local Docker container.
 
-It answers what `vast_api.VastClient` calls: POST /bundles/, PUT /asks/<offer>/, GET /instances/, GET and DELETE
+It answers what `vast_api.VastClient` calls: POST /bundles/, PUT /asks/<offer>/, GET /instances/ and DELETE
 /instances/<id>/. A rental runs `docker run --network <network>` with the given image and args: the network namespace of
 the scenario (harness.box_ip), which the head shares. So every instance has the scenario IP as `PUBLIC_IPADDR`, two
 instances always share one public IP, and a connection from an instance to the head comes from that same IP (the head
@@ -40,7 +40,6 @@ class FakeVast:
         self.rented_at = {}  # instance id -> time.monotonic() of the rental
         self.destroys = []  # (instance id, "account" | "instance", docker logs of the container at that time)
         self.destroyed_at = {}  # instance id -> time.monotonic() of the destroy
-        self.calls = []  # (method, path)
         self._next_id = self._first_id = 1000
         self._next_block = PORT_BLOCK_START
         self._tmp = tempfile.TemporaryDirectory()
@@ -108,8 +107,6 @@ class FakeVast:
         }
 
     def handle(self, method, path, token, body):
-        with self.lock:
-            self.calls.append((method, path))
         if method == "POST" and path == "/bundles/":
             if token != self.account_key:
                 return 401, {"error": "bad key"}
@@ -133,8 +130,6 @@ class FakeVast:
                 return 401, {"error": "bad key"}  # an instance key works for its own instance only
             if inst is None:
                 return 404, {"error": "no such instance"}
-            if method == "GET":
-                return 200, {"instances": self._record(instance_id)}
             if method == "DELETE":
                 with self.lock:  # one DELETE destroys the instance; a DELETE at the same time gets 404, as from vast
                     if inst.get("deleting"):

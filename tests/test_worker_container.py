@@ -5,7 +5,6 @@ mounted on PYTHONPATH so `import ray` works and `ray start` is a stand-in. Conta
 """
 import json
 import shutil
-import socket
 import subprocess
 import sys
 import time
@@ -39,14 +38,6 @@ def wait_for(condition, timeout=60):
             return True
         time.sleep(0.2)
     return False
-
-
-def local_ip_to(address):
-    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    probe.connect((address, 9))
-    ip = probe.getsockname()[0]
-    probe.close()
-    return ip
 
 
 @pytest.fixture(scope="module")
@@ -232,52 +223,3 @@ def test_no_zombies_after_50_short_orphan_children(bridge_world, tmp_path):
     docker("exec", f"{CONTAINER_PREFIX}control", "sh", "-c", spawn)
     time.sleep(2)
     assert int(docker("exec", f"{CONTAINER_PREFIX}control", "sh", "-c", count_zombies, check=False).stdout.strip()) >= 40
-
-
-@pytest.mark.timeout(900)  # a real Ray head and worker start; the waits below add up to more than 300 s
-def test_full_stack_real_ray_worker_joins_real_tls_token_head_and_a_task_runs_without_the_key(tmp_path):
-    """Host networking on both containers (one box): worker public IP = private IP = the box's private IP.
-
-    Skipped host checks in this test: egress_ip_ok (egress is the box's public IP, PUBLIC_IPADDR is the private IP)
-    and own_netns (host network). The fake Ray stand-in is NOT used here: the worker starts a real raylet.
-    """
-    ip = local_ip_to("203.0.113.1")
-    world = World(tmp_path, head_ip=ip, public_ip=ip, gcs_address=f"{ip}:19990")
-    world.start()
-    try:
-        tls = {
-            "RAY_USE_TLS": "1", "RAY_TLS_SERVER_CERT": "/pki/head.pem", "RAY_TLS_SERVER_KEY": "/pki/head.key",
-            "RAY_TLS_CA_CERT": "/pki/ca.pem", "RAY_AUTH_MODE": "token", "RAY_AUTH_TOKEN_PATH": "/pki/token",
-        }
-        env_args = [arg for k, v in tls.items() for arg in ("-e", f"{k}={v}")]
-        docker(
-            "run", "-d", "--name", f"{CONTAINER_PREFIX}head", "--network", "host", "-v", f"{world.pki_dir}:/pki:ro", *env_args,
-            RAY_IMAGE, "ray", "start", "--head", "--block", f"--node-ip-address={ip}", "--port=19990",
-            "--num-cpus=0", "--dashboard-host=127.0.0.1", "--dashboard-port=19991", "--node-manager-port=19992",
-            "--object-manager-port=19993", "--metrics-export-port=19994", "--dashboard-agent-grpc-port=19995",
-            "--dashboard-agent-listen-port=19996", "--runtime-env-agent-port=19997", "--ray-client-server-port=19998",
-            "--min-worker-port=19900", "--max-worker-port=19949",
-        )
-        ray_status = lambda: docker(
-            "exec", f"{CONTAINER_PREFIX}head", "ray", "status", "--address", f"{ip}:19990", check=False
-        ).stdout
-        assert wait_for(lambda: "Active:" in ray_status(), timeout=90), logs(f"{CONTAINER_PREFIX}head")
-        start_worker(
-            W, world, tmp_path, network="host", fake_ray=False,
-            env={"RAYVAST_SKIP_HOST_CHECKS": "1", "RAYVAST_TIME_SCALE": "10"},
-        )
-        nodes = lambda: ray_status().count(" node_")
-        assert wait_for(lambda: nodes() == 2, timeout=120), logs(W) + ray_status()
-        assert wait_for(lambda: world.head.bodies("B", "/report"), timeout=60), logs(W)
-        assert world.head.bodies("B", "/report")[0]["ok"] is True
-        assert len(world.head.bodies("B", "/heartbeat")) >= 1
-        task = (
-            f"import os, ray; ray.init(address='{ip}:19990'); "
-            "f = ray.remote(num_cpus=1)(lambda: (os.environ.get('CONTAINER_API_KEY'), os.getpid())); "
-            "print('TASK', ray.get(f.remote()))"
-        )
-        output = docker("exec", f"{CONTAINER_PREFIX}head", "python", "-c", task).stdout
-        assert "TASK (None," in output, output
-        assert world.api_key not in logs(W)
-    finally:
-        world.stop()

@@ -92,7 +92,6 @@ def env(tmp_path, head_files):
     with mock_aws():
         ec2 = boto3.client("ec2", region_name="us-west-2", config=aws_sg.ec2_client_config())
         group_ids = [ec2.create_security_group(GroupName=f"head-{i}", Description="t")["GroupId"] for i in range(5)]
-        group_id = group_ids[0]
         vast, clock = FakeVast(), Clock()
         config = {"head_ip": "198.51.100.9", "secrets_dir": str(secrets), "security_group_ids": group_ids,
                   "region": "us-west-2", "image": "img:1", "max_dollars_per_hour": 10, "candidate_factor": 2}
@@ -109,7 +108,7 @@ def env(tmp_path, head_files):
             return sorted(r["CidrIp"] for g in groups for p in g["IpPermissions"] for r in p["IpRanges"])
 
         yield type("Env", (), {"vast": vast, "clock": clock, "make": staticmethod(make), "rules": staticmethod(rules),
-                               "ec2": ec2, "group_id": group_id, "group_ids": group_ids})
+                               "ec2": ec2, "group_ids": group_ids})
         for p in providers:
             p.close()
 

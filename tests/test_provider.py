@@ -643,8 +643,9 @@ def test_a_failed_destroy_is_tried_again_by_the_next_pass_and_logs_only_redacted
         else:
             one.terminate_node(one.slot)
         assert 101 not in one.state.candidates and env.rules() == []  # the rule goes at once
+        assert logged in caplog.text
         one.reconcile_once()  # the orphan sweep fails too
-    assert logged in caplog.text and "raw text" not in caplog.text and instance_ids(env) == [101]
+    assert "raw text" not in caplog.text and instance_ids(env) == [101]
     one.reconcile_once()
     assert instance_ids(env) == []
 

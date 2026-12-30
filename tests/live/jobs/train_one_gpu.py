@@ -5,6 +5,7 @@
 import os
 import re
 import tempfile
+import time
 
 import ray.train
 import ray.train.torch
@@ -39,7 +40,7 @@ start(ID, 2400)
 wait_for_nodes(ID, nodes=1, gpus_per_node=GPU)
 try:
     res = TorchTrainer(train_func, scaling_config=ScalingConfig(num_workers=1, use_gpu=GPU > 0),
-                       run_config=RunConfig(name=ID, failure_config=FailureConfig(max_failures=0))).fit()
+                       run_config=RunConfig(name=f"{ID}_{int(time.time())}", failure_config=FailureConfig(max_failures=0))).fit()
 except Exception as e:
     info = error_info(e)
     result(ID, "LIMIT" if STORAGE_ERRORS.search("\n".join(info["error_head"] + info["traceback_tail"])) else "FAIL", info)

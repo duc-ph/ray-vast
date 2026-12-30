@@ -1,3 +1,4 @@
+import functools
 import http.server
 import importlib.metadata
 import itertools
@@ -351,6 +352,8 @@ def test_up_starts_the_head_with_tls_a_token_and_a_private_dashboard(up):
         "RAYVAST_PUBLIC_IP": env["RAYVAST_PUBLIC_IP"]}
     assert f"--node-ip-address={env['RAYVAST_PUBLIC_IP']}" in words and f"--autoscaling-config={WORK}/cluster.yaml" in words
     assert "--num-cpus=0" in words  # the head runs no tasks
+    # PID 1 reaps, workers reach the head on the host's ports, and the container lives as long as Ray.
+    assert "--init" in words and "--network host" in " ".join(words) and "--block" in words
     assert not any(w.startswith("--restart") for w in words)  # no self-healing: the workers of a dead head destroy themselves
     # Docker's default /dev/shm is 64 MB; Ray's object store (30% of RAM) then falls back to /tmp. Like Ray's
     # cluster launcher, the head host sets shm to 0.3 x 1.1 of its RAM, so it follows the head instance type.
@@ -421,6 +424,12 @@ def test_ssh_run_has_a_timeout_and_sends_secrets_on_stdin(monkeypatch, tmp_path)
     with pytest.raises(commands.SshError, match=r"ssh 192\.0\.2\.4: timed out after 5 s: true"):
         commands.Ssh(tmp_path / "k.pem", tmp_path / "known_hosts").run("192.0.2.4", "true", stdin="secret-on-stdin", timeout=5)
     assert seen["timeout"] == 5 and seen["input"] == "secret-on-stdin" and "secret-on-stdin" not in seen["argv"]
+
+
+def test_a_command_that_fails_on_the_head_is_an_error(monkeypatch, tmp_path):
+    monkeypatch.setattr(subprocess, "run", lambda argv, **kwargs: subprocess.CompletedProcess(argv, 3, "", "no space left"))
+    with pytest.raises(commands.SshError, match=r"exit 3: true\nno space left"):
+        commands.Ssh(tmp_path / "k.pem", tmp_path / "known_hosts").run("192.0.2.4", "true")
 
 
 # --- down -----------------------------------------------------------------------------------------------------------------
@@ -503,6 +512,7 @@ def test_down_after_up_failed_at_each_ssh_step_leaves_nothing(aws, up, down):
 
 def test_down_terminates_the_head_before_it_destroys_vast_instances_and_waits_for_it(aws, up, down, monkeypatch):
     up()
+    [head] = commands._head_instances(aws.client("ec2"), CLUSTER)
     order = []
     aws.events.register("before-call.ec2.TerminateInstances", lambda **kw: order.append("terminate head"))
 
@@ -514,6 +524,7 @@ def test_down_terminates_the_head_before_it_destroys_vast_instances_and_waits_fo
 
     def wait(self, **kwargs):  # the head rents one more instance while it shuts down
         order.append(self.name)
+        assert kwargs["InstanceIds"] == [head["InstanceId"]]
         vast.instances.append({"id": 9, "label": LABEL})
     monkeypatch.setattr(botocore.waiter.Waiter, "wait", wait)
     assert down(vast) == [] and vast.instances == []
@@ -553,6 +564,7 @@ def test_down_with_a_refused_destroy_claims_no_success_and_waits_once(aws, up, d
     assert down(RefusingVast([{"id": 1, "label": LABEL}]), sleep=sleeps.append, out=messages.append) == ["vast instance 1"]
     assert what_is_left(aws) == []
     assert messages[-1].startswith("vast cleanup failed") and "run `ray-vast down` again" in messages[-1]
+    assert not [m for m in messages if m.startswith("destroyed")]
     assert sleeps == [5] * 61  # the sweep before the head is terminated uses the 5 minutes; the sweep after it tries once
 
 
@@ -638,6 +650,7 @@ def running_cluster(aws, fake_ssh, cluster_yaml, wheel, monkeypatch):
     """`up` ran. Return the head IP. attach and dashboard use the real Ssh class, over a patched subprocess."""
     assert main_up(cluster_yaml, wheel) == 0
     monkeypatch.setattr(commands, "Ssh", REAL_SSH)
+    monkeypatch.setattr(commands, "down", functools.partial(commands.down, sleep=lambda s: None))
     return commands._head_instances(aws.client("ec2"), CLUSTER)[0]["PublicIpAddress"]
 
 

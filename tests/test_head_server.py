@@ -164,6 +164,15 @@ def test_a_worker_with_fewer_identity_ports_enrolls(env):
     assert enroll(env, 11, ports=dict(list(env.ports.items())[:10])).status_code == 200
 
 
+def test_a_candidate_whose_slot_is_gone_takes_a_free_slot_of_its_node_type(env):
+    add_candidate(env, 11, slot_id="slot-gone")
+    env.state.remove_slot("slot-gone")
+    env.state.remove_slot("slot-1")
+    env.state.add_slot(Slot("slot-2", "cpu"))
+    env.state.add_slot(Slot("slot-3", "gpu"))
+    assert enroll(env, 11).json()["slot_id"] == "slot-3"
+
+
 def test_candidates_fill_the_free_slots_of_their_node_type_and_the_next_one_is_ended(env):
     for instance_id in (11, 12, 13):
         add_candidate(env, instance_id)
