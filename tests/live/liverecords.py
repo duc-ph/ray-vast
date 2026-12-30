@@ -1,5 +1,6 @@
 """The records of the live suite (unit-tested in tests/test_live_suite_kit.py): one Recorder for each test run, the
 outcome of a test, the summary table of a run, the spend tables and the secret scan of the records."""
+import itertools
 import json
 import re
 import time
@@ -136,7 +137,7 @@ def timeline_spend(rows):
     dph_total until the next sample. A failed sample keeps the instances of the last good one. In a parallel run the
     credit of the account moves for all clusters at once, so each group uses this estimate."""
     total, last = 0.0, []
-    for row, after in zip(rows, rows[1:]):
+    for row, after in itertools.pairwise(rows):
         last = row.get("instances", last)
         total += sum(i.get("dph_total") or 0 for i in last) * (after["t"] - row["t"]) / 3600
     return round(total, 4)

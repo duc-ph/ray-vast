@@ -11,8 +11,8 @@ from ray.autoscaler.node_launch_exception import NodeLaunchException
 from ray.autoscaler.tags import TAG_RAY_NODE_KIND, TAG_RAY_NODE_STATUS, TAG_RAY_USER_NODE_TYPE
 
 import ray_vast.state
+from fakes.provider_env import offer
 from ray_vast.vast_api import VastError
-from fakes.provider_env import offer  # noqa: E402
 
 LABEL = "ray-vast:c1"
 NODE_CONFIG = {"offer_query": {"gpu_ram": {"gte": 24000}}, "disk_gb": 40}
@@ -128,8 +128,8 @@ def test_the_offers_skipped_on_a_no_hairpin_ip_give_one_log_line_with_the_ip_in_
         with pytest.raises(NodeLaunchException):
             create(p)
     skips = [r.getMessage() for r in caplog.records if "skipped the offers on public IP" in r.getMessage()]
-    assert skips == [f"create 1 x gpu: skipped the offers on public IP {ip}: no hairpin NAT there, and a worker is "
-                     "already on it"] * 2
+    assert skips == [(f"create 1 x gpu: skipped the offers on public IP {ip}: no hairpin NAT there, and a worker is "
+                      "already on it")] * 2
 
 
 def test_an_offer_on_a_no_hairpin_ip_without_a_worker_or_without_an_ip_is_rented(env):
@@ -315,7 +315,7 @@ def test_a_candidate_that_enrolls_while_the_pass_ends_it_for_a_timeout_stays_and
 def test_free_slot_stays_while_a_pending_candidate_of_its_type_remains(env):
     env.vast.offers = [offer(1, 11)]
     p = env.make(candidate_factor=1)
-    slot_a, slot_b = create(p, count=2)  # one rental for two slots
+    _, slot_b = create(p, count=2)  # one rental for two slots
     p.reconcile_once()
     assert len(p.non_terminated_nodes({TAG_RAY_NODE_KIND: "worker"})) == 2  # the head may fill either slot
     enroll(p, 101, slot_b)
@@ -936,7 +936,7 @@ def test_a_failed_destroy_never_stops_the_ending_and_logs_only_redacted_text(
         env, identity_listeners, caplog, monkeypatch, path, error, logged, hidden):
     env.vast.offers = [offer(1, 11)]
     p = env.make(candidate_factor=1)
-    slot_id, iid = running_candidate(env, p)
+    _, iid = running_candidate(env, p)
 
     def fail(instance_id):
         raise error

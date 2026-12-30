@@ -5,7 +5,6 @@ import os
 import re
 import time
 
-import numpy as np
 import ray
 
 from jobcommon import SMALL, error_info, job_task_nodes, result, start, wait_for_nodes

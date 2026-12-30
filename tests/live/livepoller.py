@@ -33,7 +33,7 @@ class Poller:
                 if token and token not in self.secrets:
                     self.secrets.append(token)
             row["instances"] = [{k: i.get(k) for k in FIELDS} for i in found]
-        except Exception as e:  # one bad sample must not end the timeline
+        except Exception as e:  # noqa: BLE001 - one bad sample must not end the timeline
             row["error"] = type(e).__name__
         self.timeline.append(row)
         return row

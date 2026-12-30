@@ -75,9 +75,9 @@ def no_leaked_processes():
                 pass
     if shutil.which("docker"):
         names = subprocess.run(
-            ["docker", "ps", "-aq", "--filter", f"name=^{CONTAINER_PREFIX}"], capture_output=True, text=True
+            ["docker", "ps", "-aq", "--filter", f"name=^{CONTAINER_PREFIX}"], capture_output=True, text=True, check=False
         ).stdout.split()
         if names:
-            subprocess.run(["docker", "rm", "-f", *names], capture_output=True)
+            subprocess.run(["docker", "rm", "-f", *names], capture_output=True, check=False)
             leaked.append(f"containers {names}")
     assert not leaked, f"tests leaked processes or containers: {leaked}"

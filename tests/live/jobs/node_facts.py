@@ -10,6 +10,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 import ray
 from ray.util.scheduling_strategies import NodeAffinitySchedulingStrategy
@@ -25,14 +26,14 @@ def http_status(url, headers=None, timeout=10):
             return r.status
     except urllib.error.HTTPError as e:
         return e.code
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         return type(e).__name__
 
 
 def listen_addresses(port):
     found = set()
     for name in ("/proc/net/tcp", "/proc/net/tcp6"):
-        for line in open(name).read().splitlines()[1:]:
+        for line in Path(name).read_text().splitlines()[1:]:
             local, state = line.split()[1], line.split()[3]
             address, hexport = local.rsplit(":", 1)
             if state == "0A" and int(hexport, 16) == port:
@@ -45,31 +46,32 @@ def listen_addresses(port):
 
 def facts(all_ids):
     out = read_limits()
-    env1 = dict(x.split("=", 1) for x in open("/proc/1/environ", "rb").read().decode(errors="replace").split("\0") if "=" in x) \
+    env1 = dict(x.split("=", 1) for x in Path("/proc/1/environ").read_bytes().decode(errors="replace").split("\0") if "=" in x) \
         if os.access("/proc/1/environ", os.R_OK) else {}
-    status = dict(line.split(":\t", 1) for line in open("/proc/self/status").read().splitlines() if ":\t" in line)
+    status = dict(line.split(":\t", 1) for line in Path("/proc/self/status").read_text().splitlines() if ":\t" in line)
     cap_bnd = int(status["CapBnd"].strip(), 16)
-    cmdline1 = open("/proc/1/cmdline", "rb").read().replace(b"\0", b" ").decode(errors="replace")
+    cmdline1 = Path("/proc/1/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
     v2 = os.path.exists("/sys/fs/cgroup/cgroup.controllers")
     quota = {}
     for name in ("/sys/fs/cgroup/cpu.max", "/sys/fs/cgroup/cpu/cpu.cfs_quota_us", "/sys/fs/cgroup/cpu/cpu.cfs_period_us"):
         try:
-            quota[name.rsplit("/", 1)[1]] = open(name).read().strip()
+            quota[name.rsplit("/", 1)[1]] = Path(name).read_text().strip()
         except OSError:
             pass
-    raylet = next((open(f"/proc/{p}/cmdline", "rb").read().replace(b"\0", b" ").decode() for p in os.listdir("/proc") if p.isdigit()
-                   and b"raylet/raylet" in open(f"/proc/{p}/cmdline", "rb").read()), "")
+    raylet = next((Path(f"/proc/{p}/cmdline").read_bytes().replace(b"\0", b" ").decode() for p in os.listdir("/proc") if p.isdigit()
+                   and b"raylet/raylet" in Path(f"/proc/{p}/cmdline").read_bytes()), "")
     ports = {k: int(v) for k, v in re.findall(r"--(dashboard_agent_listen_port|runtime_env_agent_port|metrics_export_port)=(\d+)", raylet)}
     # Ray 2.59 gives the agent HTTP port to the dashboard agent process (`--listen-port`), not to the raylet.
-    agent = next((open(f"/proc/{p}/cmdline", "rb").read().replace(b"\0", b" ").decode() for p in os.listdir("/proc") if p.isdigit()
-                  and b"dashboard/agent.py" in open(f"/proc/{p}/cmdline", "rb").read()), "")
-    ports.update({"dashboard_agent_listen_port": int(v) for v in re.findall(r"--listen-port=(\d+)", agent)[:1]})
+    agent = next((Path(f"/proc/{p}/cmdline").read_bytes().replace(b"\0", b" ").decode() for p in os.listdir("/proc") if p.isdigit()
+                  and b"dashboard/agent.py" in Path(f"/proc/{p}/cmdline").read_bytes()), "")
+    for v in re.findall(r"--listen-port=(\d+)", agent)[:1]:
+        ports["dashboard_agent_listen_port"] = int(v)
     worker_threads = []
     for p in filter(str.isdigit, os.listdir("/proc")):
         try:
-            cmd = open(f"/proc/{p}/cmdline", "rb").read()
+            cmd = Path(f"/proc/{p}/cmdline").read_bytes()
             if b"default_worker.py" in cmd or cmd.startswith(b"ray::"):
-                worker_threads.append(int(re.search(r"Threads:\s+(\d+)", open(f"/proc/{p}/status").read()).group(1)))
+                worker_threads.append(int(re.search(r"Threads:\s+(\d+)", Path(f"/proc/{p}/status").read_text()).group(1)))
         except (OSError, AttributeError):
             pass
     modes = {n: oct(os.stat(f"/tmp/rayvast/{n}").st_mode & 0o777) for n in sorted(os.listdir("/tmp/rayvast"))} \

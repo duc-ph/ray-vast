@@ -62,7 +62,7 @@ def test_certs_pass_the_strict_x509_checks(ca, tmp_path, ip, instance_id):
     result = subprocess.run(
         ["openssl", "verify", "-x509_strict", "-CAfile", str(tmp_path / "ca.pem"),
          "-attime", str(int(T0.timestamp()) + 86400), str(tmp_path / "cert.pem")],
-        capture_output=True, text=True,
+        capture_output=True, text=True, check=False,
     )
     assert result.returncode == 0, result.stderr
 
@@ -75,7 +75,7 @@ def test_cert_from_another_ca_is_rejected(ca, tmp_path):
     result = subprocess.run(
         ["openssl", "verify", "-CAfile", str(tmp_path / "ca.pem"), "-attime", str(int(T0.timestamp()) + 86400),
          str(tmp_path / "node.pem")],
-        capture_output=True,
+        capture_output=True, check=False,
     )
     assert result.returncode != 0
 

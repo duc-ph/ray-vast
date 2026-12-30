@@ -96,10 +96,10 @@ if len(worker_ips) == 2:
 print("step4", result["step4_mb_s"], flush=True)
 
 for cmd in (["ray", "list", "actors"], ["ray", "list", "tasks", "--limit", "10"]):
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=120, check=False)
     result["step5_" + cmd[2]] = {"rc": p.returncode, "lines": len(p.stdout.splitlines()), "err_tail": p.stderr[-300:]}
 p = subprocess.run(["ray", "job", "submit", "--address", "http://127.0.0.1:8265", "--", "python", "-c",
-                    "import ray; ray.init(); print(ray.cluster_resources())"], capture_output=True, text=True, timeout=600)
+                    "import ray; ray.init(); print(ray.cluster_resources())"], capture_output=True, text=True, timeout=600, check=False)
 result["step6_job"] = {"rc": p.returncode, "succeeded": "succeeded" in (p.stdout + p.stderr).lower(),
                        "tail": (p.stdout + p.stderr)[-400:]}
 for a in actors.values():

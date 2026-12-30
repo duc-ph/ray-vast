@@ -47,7 +47,7 @@ def split_guard(guard_s):
 mode = os.sys.argv[1] if len(os.sys.argv) > 1 else "many"
 start(ID if mode in ("many", "tuned", "default") else f"{ID}.{mode.upper()}", 900 if mode in ("many", "tuned", "default") else 1500,
       on_hang=split_guard if mode == "learners_split" else None)
-from ray.rllib.algorithms.ppo import PPOConfig  # noqa: E402  (after ray.init: the import is slow)
+from ray.rllib.algorithms.ppo import PPOConfig  # after ray.init: the import is slow
 
 config = PPOConfig().environment("CartPole-v1").training(train_batch_size_per_learner=2000, minibatch_size=250, num_epochs=1)
 if mode == "default":
@@ -77,6 +77,7 @@ elif mode == "learners":
     params = {"num_learners": 2, "num_gpus_per_learner": GPU, "num_env_runners": 0, "placement_strategy": "STRICT_PACK", "via": "Tune"}
     print(f"JOB_PARAMS {params}", flush=True)
     import threading
+
     from ray import tune
     seen = {}
 
@@ -87,7 +88,7 @@ elif mode == "learners":
                 if sum(now.values()) >= sum(seen.values()):
                     seen.clear()
                     seen.update(now)
-            except Exception:
+            except Exception:  # noqa: S110 - one bad sample must not end the watch
                 pass
             time.sleep(5)
     threading.Thread(target=watch, daemon=True).start()

@@ -94,7 +94,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 raise ValueError("body size")
             body = json.loads(self.rfile.read(length))
             if not isinstance(body, dict):
-                raise ValueError("body type")
+                raise ValueError("body type")  # noqa: TRY004 - the except below answers 400 to a ValueError
         except (ValueError, OSError):
             return self._send(400, {"reason": "bad request"})
         try:
@@ -104,7 +104,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                 status, answer = head.report_before_enrollment(body, self.client_address[0])
             else:
                 status, answer = head.worker_request(self.path, body, self.connection.getpeercert())
-        except Exception as e:  # the answer and the log carry only the type: a message may hold a secret
+        except Exception as e:  # noqa: BLE001 - the answer and the log carry only the type: a message may hold a secret
             log.error("request %s failed: %s", self.path, type(e).__name__)
             status, answer = 500, {"reason": "internal error"}
         self._send(status, answer)
@@ -190,7 +190,7 @@ class HeadServer:
 
         failed = [name for name in (*SECURITY_CHECKS, "egress_ip_ok") if checks.get(name) is not True]
         if failed:
-            reason = "worker checks failed: %s (%s)" % (", ".join(failed), _clip(checks.get("details", "")))
+            reason = f"worker checks failed: {', '.join(failed)} ({_clip(checks.get('details', ''))})"
             self.end(cand, reason, "security" if set(failed) & set(SECURITY_CHECKS) else "network")
             return 403, {"reason": reason}
 
@@ -200,10 +200,9 @@ class HeadServer:
         cores = cpu_count if cpu_quota is None else min(cpu_count, cpu_quota)
         reason = None
         if gpu_count != cand.gpus:
-            reason = "GPU count: the container has %d, the node type declares %d" % (gpu_count, cand.gpus)
+            reason = f"GPU count: the container has {gpu_count}, the node type declares {cand.gpus}"
         elif cores < 0.9 * cand.cpus:
-            reason = "CPU: the container has %g cores, the node type declares %d (at least 90%% needed)" % (
-                cores, cand.cpus)
+            reason = f"CPU: the container has {cores:g} cores, the node type declares {cand.cpus} (at least 90% needed)"
         if reason:
             self.end(cand, reason, "security")
             return 403, {"reason": reason}
@@ -217,7 +216,7 @@ class HeadServer:
                     return False
             unreachable = sorted(p for p, ok in zip(ports.values(), pool.map(reachable, ports.values())) if not ok)
         if unreachable:
-            reason = "port check failed: %d of %d ports unreachable" % (len(unreachable), len(ports))
+            reason = f"port check failed: {len(unreachable)} of {len(ports)} ports unreachable"
             self.end(cand, reason, "network")
             return 403, {"reason": reason}
 
@@ -234,8 +233,8 @@ class HeadServer:
             if not hairpin:
                 state.no_hairpin_ips.add(cand.public_ip)
             if state.no_hairpin_ip_has_worker(cand.public_ip):
-                hairpin_refusal = ("no hairpin NAT on public IP %s, and a worker is already on it: workers on one IP "
-                                   "could not reach each other" % cand.public_ip)
+                hairpin_refusal = (f"no hairpin NAT on public IP {cand.public_ip}, and a worker is already on it: workers on one IP "
+                                   "could not reach each other")
             else:
                 wanted = state.slots.get(cand.slot_id)
                 if wanted is not None and wanted.instance_id is None:

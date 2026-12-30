@@ -14,8 +14,16 @@ The cluster interface (cluster.Cluster, cluster.ReleaseCluster, libraries_setup.
   it: Run.record);
 - `secrets`: its secret values now (the cluster token, the join tokens), for the scans;
 - `poller` (livepoller.Poller: `start()`, `stop()`) and `timeline`: its vast samples."""
-from cluster import (Cluster, ReleaseCluster, aws_account_leftovers, aws_leftovers, credit_sample, invoices,  # noqa: F401
-                     sweep_label, vast_key)
+from cluster import (  # noqa: F401
+    Cluster,
+    ReleaseCluster,
+    aws_account_leftovers,
+    aws_leftovers,
+    credit_sample,
+    invoices,
+    sweep_label,
+    vast_key,
+)
 
 
 def suite_cluster(run, config, out_dir, home, kept=False, user=None):

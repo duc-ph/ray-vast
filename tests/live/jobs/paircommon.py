@@ -16,6 +16,7 @@ import sys
 import threading
 import time
 import traceback
+from pathlib import Path
 
 import ray
 
@@ -93,15 +94,15 @@ def read_limits():
         if os.path.exists(f"{base}/pids.max"):
             for name in ("pids.max", "pids.current", "pids.peak", "pids.events"):
                 try:
-                    out[name] = open(f"{base}/{name}").read().strip()
+                    out[name] = Path(f"{base}/{name}").read_text().strip()
                 except OSError:
                     out[name] = None
             break
     threads, workers = 0, 0
     for pid in filter(str.isdigit, os.listdir("/proc")):
         try:
-            cmd = open(f"/proc/{pid}/cmdline", "rb").read().replace(b"\0", b" ").decode(errors="replace")
-            status = open(f"/proc/{pid}/status").read()
+            cmd = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+            status = Path(f"/proc/{pid}/status").read_text()
         except OSError:
             continue
         threads += int(re.search(r"Threads:\s+(\d+)", status).group(1))
@@ -112,7 +113,7 @@ def read_limits():
             low, high = re.search(r"--min_worker_port=(\d+)", cmd), re.search(r"--max_worker_port=(\d+)", cmd)
             out["ports"] = len(ports.group(1).split(",")) if ports else int(high.group(1)) - int(low.group(1)) + 1
             try:  # the Ray settings of the pids/ports change, from the raylet's environment
-                env = dict(x.split("=", 1) for x in open(f"/proc/{pid}/environ", "rb").read().decode(errors="replace").split("\0") if "=" in x)
+                env = dict(x.split("=", 1) for x in Path(f"/proc/{pid}/environ").read_bytes().decode(errors="replace").split("\0") if "=" in x)
                 out["ray_env"] = {k: env.get(k) for k in ("RAY_num_workers_soft_limit", "RAY_num_grpc_internal_threads",
                                                           "RAY_worker_maximum_startup_concurrency")}
             except OSError:
@@ -124,7 +125,8 @@ def read_limits():
     for name in sorted(os.listdir(logs)) if os.path.isdir(logs) else []:
         if name.startswith("worker-") and name.endswith(".err"):
             try:
-                no_port += [line for line in open(f"{logs}/{name}", errors="replace") if "No available ports" in line]
+                with open(f"{logs}/{name}", errors="replace") as f:
+                    no_port += [line for line in f if "No available ports" in line]
             except OSError:
                 pass
     out.update(no_port_errors=len(no_port), no_port_sample=no_port[-1].strip()[:300] if no_port else None)

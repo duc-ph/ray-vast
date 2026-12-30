@@ -355,7 +355,7 @@ def pytest_sessionstart(session):
     if not is_worker(session.config) and not session.config.option.collectonly:  # a collection rents nothing
         try:  # the vast spend of the whole run (all groups): the credit before and after
             session.config.stash[CREDIT_BEFORE] = cloud.credit_sample()
-        except Exception:  # noqa: BLE001 - no key or no network: no run spend
+        except Exception:  # noqa: BLE001, S110 - no key or no network: no run spend
             pass
 
 

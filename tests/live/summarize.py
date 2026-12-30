@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
-import liverecords  # noqa: E402
+import liverecords
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()

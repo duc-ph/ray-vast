@@ -61,10 +61,10 @@ def env(tmp_path, listeners):
     )
     server.start()
     (tmp_path / "ca.pem").write_bytes(ca_cert)
-    yield type("Env", (), dict(
-        state=state, end=end, server=server, ca_cert=ca_cert, ca_key=ca_key, ca_file=str(tmp_path / "ca.pem"),
-        port_a=port_a, port_b=port_b, ports=listeners, tmp=tmp_path,
-    ))
+    yield type("Env", (), {
+        "state": state, "end": end, "server": server, "ca_cert": ca_cert, "ca_key": ca_key, "ca_file": str(tmp_path / "ca.pem"),
+        "port_a": port_a, "port_b": port_b, "ports": listeners, "tmp": tmp_path,
+    })
     server.stop()
     port_lock.close()
 
@@ -123,7 +123,7 @@ def test_good_enrollment_gives_files_and_a_verifiable_cert(env):
     assert answer["token"] == TOKEN and answer["gcs_address"] == "127.0.0.1:6379"
     (env.tmp / "node.pem").write_text(answer["cert_pem"])
     out = subprocess.run(["openssl", "verify", "-CAfile", env.ca_file, str(env.tmp / "node.pem")],
-                         capture_output=True, text=True)
+                         capture_output=True, text=True, check=False)
     assert out.returncode == 0, out.stderr
     assert env.state.slots["slot-1"].status == "setting-up" and env.state.slots["slot-1"].instance_id == 11
     assert 11 in env.state.enrolled and env.end.ended == []
@@ -376,7 +376,7 @@ def worker_session(env, ip, instance_id=11, tmp_name="w"):
     cert, key = pki.make_leaf(env.ca_cert, env.ca_key, ip, instance_id=instance_id)
     (env.tmp / f"{tmp_name}.pem").write_bytes(cert)
     (env.tmp / f"{tmp_name}.key").write_bytes(key)
-    return dict(cert=(str(env.tmp / f"{tmp_name}.pem"), str(env.tmp / f"{tmp_name}.key")), verify=env.ca_file, timeout=30)
+    return {"cert": (str(env.tmp / f"{tmp_name}.pem"), str(env.tmp / f"{tmp_name}.key")), "verify": env.ca_file, "timeout": 30}
 
 
 def enrolled_worker(env, instance_id, ip):
@@ -531,7 +531,7 @@ def heartbeat(env, session, **status):
     return requests.post(f"https://127.0.0.1:{env.port_b}/heartbeat", json={"instance_id": 11, **status}, **session)
 
 
-CALM = dict(pids_current=400, pids_max=1280, pids_refused=0, ports_in_use=3, ports_total=25)
+CALM = {"pids_current": 400, "pids_max": 1280, "pids_refused": 0, "ports_in_use": 3, "ports_total": 25}
 
 
 def limit_lines(caplog):

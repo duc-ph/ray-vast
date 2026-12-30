@@ -40,7 +40,7 @@ def test_wheel_is_pure_python(installed):
 @pytest.mark.slow  # builds a wheel or an sdist
 def test_console_script_prints_help(installed):
     bin_dir, _ = installed
-    result = subprocess.run([str(bin_dir / "ray-vast"), "--help"], capture_output=True, text=True)
+    result = subprocess.run([str(bin_dir / "ray-vast"), "--help"], capture_output=True, text=True, check=False)
     assert result.returncode == 0
     for command in ("up", "down", "attach", "dashboard"):
         assert command in result.stdout
@@ -122,7 +122,7 @@ def test_source_shim_has_committed_sha256():
 def test_twine_accepts_the_wheel_and_the_sdist_and_the_metadata_names_ray_and_python(installed, sdist):
     _, wheel = installed
     done = subprocess.run([sys.executable, "-m", "twine", "check", "--strict", str(wheel), str(sdist)], capture_output=True, text=True,
-                          timeout=300)
+                          timeout=300, check=False)
     assert done.returncode == 0, done.stdout + done.stderr
     with zipfile.ZipFile(wheel) as z:
         names = z.namelist()
@@ -148,7 +148,7 @@ pip install -q -e '.[test]' > /tmp/pip.log 2>&1 || (tail -20 /tmp/pip.log; exit 
 python -m pytest -q -rfE -p no:cacheprovider 2>&1
 """
     done = subprocess.run(["docker", "run", "--rm", "-v", f"{wheel.parent}:/dist:ro", "-v", f"{PROJECT}:/pkg:ro", "python:3.10",
-                           "bash", "-c", script], capture_output=True, text=True, timeout=3500)
+                           "bash", "-c", script], capture_output=True, text=True, timeout=3500, check=False)
     lines = done.stdout.strip().splitlines()
     assert "Python 3.10" in done.stdout and "usage: ray-vast" in done.stdout, done.stdout[-2000:] + done.stderr[-2000:]
     assert done.returncode == 0 and re.search(r"\d+ passed", lines[-1]) and "failed" not in lines[-1], "\n".join(lines[-30:])

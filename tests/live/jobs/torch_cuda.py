@@ -15,6 +15,7 @@ wait_for_nodes(ID, gpus_per_node=GPU)
 @ray.remote(num_gpus=GPU, num_cpus=1)
 def cuda_probe():
     import time
+
     import torch
     out = dict(node_info(), torch=torch.__version__, torch_cuda=torch.version.cuda, available=torch.cuda.is_available(),
                count=torch.cuda.device_count(), gpu_ids=ray.get_gpu_ids())

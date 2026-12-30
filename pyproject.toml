@@ -46,4 +46,10 @@ timeout = 300
 
 [tool.ruff]
 line-length = 120
-src = ["src", "tests"]
+src = ["src", "tests", "tests/live", "tests/live/jobs"]
+
+[tool.ruff.lint.per-file-ignores]
+# A job reports every failure in its JOB_RESULT line, so it catches every Exception.
+"tests/live/jobs/*" = ["BLE001"]
+# The doc snippet that it runs with exec() defines these names.
+"tests/live/jobs/snippet_runner.py" = ["F821"]

@@ -14,7 +14,7 @@ RAY_IMAGE = "rayproject/ray:2.59.0-py311-cpu"
 def blocks():
     found = []
     for page in sorted((DOCS / "libraries").glob("*.md")):
-        for n, block in enumerate(re.findall(r"```python\n(.*?)```", page.read_text(), re.S)):
+        for n, block in enumerate(re.findall(r"```python\n(.*?)```", page.read_text(), re.DOTALL)):
             found.append((f"{page.stem}_{n}", block))
     return found
 
@@ -27,7 +27,7 @@ def test_every_python_block_of_the_library_pages_compiles():
 
 
 def docker(*args, timeout=1800):
-    return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout)
+    return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout, check=False)
 
 
 @pytest.mark.slow

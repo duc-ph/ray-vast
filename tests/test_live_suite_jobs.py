@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "live"))  # the live suite imports its modules by their own names
-import livejob  # noqa: E402
+import livejob
 
 ENV = {"RAY_ADDRESS": "http://127.0.0.1:1"}
 

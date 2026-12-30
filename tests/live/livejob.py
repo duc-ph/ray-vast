@@ -35,12 +35,12 @@ class RayCli:
               "print('STATUS', JobSubmissionClient(sys.argv[1]).get_job_status(sys.argv[2]).value)")
 
     def submit(self, env, command):
-        return subprocess.run([str(BIN / "ray"), "job", *command], env=env, capture_output=True, text=True, timeout=600)
+        return subprocess.run([str(BIN / "ray"), "job", *command], env=env, capture_output=True, text=True, timeout=600, check=False)
 
     def status(self, env, sid):
         try:
             done = subprocess.run([sys.executable, "-c", self.STATUS, env["RAY_ADDRESS"], sid], env=env, capture_output=True,
-                                  text=True, timeout=120)
+                                  text=True, timeout=120, check=False)
         except subprocess.TimeoutExpired:
             return "UNKNOWN"
         found = [line.split()[1] for line in done.stdout.splitlines() if line.startswith("STATUS ")]
@@ -48,12 +48,12 @@ class RayCli:
 
     def logs(self, env, sid):
         done = subprocess.run([str(BIN / "ray"), "job", "logs", "--address", env["RAY_ADDRESS"], sid], env=env, capture_output=True,
-                              text=True, timeout=300)
+                              text=True, timeout=300, check=False)
         return done.stdout + done.stderr
 
     def stop(self, env, sid):
         return subprocess.run([str(BIN / "ray"), "job", "stop", "--address", env["RAY_ADDRESS"], sid], env=env, capture_output=True,
-                              text=True, timeout=120)
+                              text=True, timeout=120, check=False)
 
     def progress(self, env, sid):
         """`task_progress` of the job's tasks (the dashboard's task summary, filtered by the job's Ray job id), or None

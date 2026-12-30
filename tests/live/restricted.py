@@ -29,7 +29,7 @@ class RestrictedUser:
 
     def aws(self, *args, secret_output=False):
         """One AWS CLI command as the admin. The output of a command that prints a secret is not logged."""
-        done = subprocess.run([str(BIN / "aws"), *args, "--profile", ADMIN_PROFILE], capture_output=True, text=True, timeout=120)
+        done = subprocess.run([str(BIN / "aws"), *args, "--profile", ADMIN_PROFILE], capture_output=True, text=True, timeout=120, check=False)
         with open(self.log, "a") as f:
             f.write(f"$ aws {' '.join(args)} --profile {ADMIN_PROFILE}\nexit {done.returncode}\n")
             f.write("(output holds the secret access key: not logged)\n" if secret_output else done.stdout + done.stderr)

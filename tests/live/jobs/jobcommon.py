@@ -109,6 +109,7 @@ def job_task_nodes():
     """The nodes where the tasks and actors of this job ran (Ray state API, through the head's dashboard).
     Returns {short node id: task count}, or {"error": ...} if the state API fails."""
     import collections
+
     from ray.util.state import list_tasks
     try:
         job_id = ray.get_runtime_context().get_job_id()

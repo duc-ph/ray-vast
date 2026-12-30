@@ -42,7 +42,7 @@ def reserve_ports(count):
     the end of the process, frees the block."""
     PORT_LOCKS.mkdir(exist_ok=True)
     for base in range(20000, 30000 - count + 1, count):
-        lock = open(PORT_LOCKS / f"{base}.lock", "w")
+        lock = open(PORT_LOCKS / f"{base}.lock", "w")  # noqa: SIM115 - the caller keeps it open to hold the block
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:

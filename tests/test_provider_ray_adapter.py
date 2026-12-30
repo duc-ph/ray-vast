@@ -7,8 +7,8 @@ import yaml
 from ray.autoscaler.v2.instance_manager.config import FileConfigReader
 from ray.autoscaler.v2.instance_manager.node_provider import NodeProviderAdapter
 
-from ray_vast.config import bootstrap_config
 from fakes.provider_env import offer
+from ray_vast.config import bootstrap_config
 
 pytestmark = pytest.mark.slow  # imports Ray and runs the provider threads
 

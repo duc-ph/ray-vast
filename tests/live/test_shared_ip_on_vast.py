@@ -116,7 +116,7 @@ def test_two_workers_on_one_public_ip_reach_each_other_or_the_second_is_refused(
             cluster.set_shape({"pair": 2}, query=pin)
             counts = []  # the number of vast instances of the cluster at each look
             try:
-                def look():
+                def look(w=w, machines=machines, counts=counts):
                     ips = alive_workers(cluster, "node_ip").get("pair", [])
                     refused = any(e.cause == "no_hairpin" for e in w.events("ending") if e.fields["machine"] in machines)
                     skipped_ips = [e.fields["ip"] for e in w.events("hairpin_skip") if e.fields["node_type"] == "pair"]

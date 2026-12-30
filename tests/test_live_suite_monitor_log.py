@@ -7,8 +7,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "live"))  # the live suite imports its modules by their own names
-import liverun  # noqa: E402
-import window  # noqa: E402
+import liverun
+import window
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "monitor_logs"
 
@@ -127,8 +127,8 @@ def test_a_refusal_for_no_hairpin_is_a_refused_event_and_its_ending_has_the_caus
 
 def test_a_skip_of_the_offers_on_a_no_hairpin_ip_is_a_hairpin_skip_event_with_its_node_type_and_ip():
     head = FakeHead([
-        "2026-10-16 17:41:05,300\tINFO provider.py:258 -- create 1 x pair: skipped the offers on public IP 203.0.113.12: "
-        "no hairpin NAT there, and a worker is already on it",
+        ("2026-10-16 17:41:05,300\tINFO provider.py:258 -- create 1 x pair: skipped the offers on public IP 203.0.113.12: "
+         "no hairpin NAT there, and a worker is already on it"),
     ])
     [skip] = window.Window(head, clock=FakeClock(), from_start=True).events("hairpin_skip")
     assert (skip.fields["node_type"], skip.fields["ip"]) == ("pair", "203.0.113.12")

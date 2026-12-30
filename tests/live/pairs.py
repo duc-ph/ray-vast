@@ -52,8 +52,8 @@ def verdict(kind, job, pre, post, warnings, limit_max=PIDS_LIMIT_MAX):
         if warnings is None and no_port <= 0:  # no head log: Ray's own "No available ports" lines are the evidence
             reasons.append("no 'No available ports' line in the worker-*.err logs of the node")
         return ("FAIL" if reasons else "PASS"), reasons or [
-            f"{job.get('kind')}, warning {'seen' if warnings else 'not checked'}, node alive, refused forks {refused}, "
-            f"'No available ports' lines {no_port}"]
+            (f"{job.get('kind')}, warning {'seen' if warnings else 'not checked'}, node alive, refused forks {refused}, "
+             f"'No available ports' lines {no_port}")]
     reasons = []
     if job.get("kind") != "COMPLETED":
         reasons.append(f"the job did not complete ({job.get('kind')})")

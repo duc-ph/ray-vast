@@ -62,7 +62,7 @@ def doc_snippet(markdown, heading, index, subs):
     """The `index`-th ```python block in the section `heading` of a user doc, with each (old, new) substitution applied.
     Each `old` must occur exactly once in the block, so a doc change makes the test fail, not test other code."""
     section = markdown.split("\n" + heading + "\n", 1)[1].split("\n## ", 1)[0]
-    code = re.findall(r"```python\n(.*?)```", section, re.S)[index]
+    code = re.findall(r"```python\n(.*?)```", section, re.DOTALL)[index]
     for old, new in subs:
         if code.count(old) != 1:
             raise ValueError(f"{old!r} is in the snippet {code.count(old)} times, not exactly once")

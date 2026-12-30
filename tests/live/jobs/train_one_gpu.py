@@ -1,7 +1,7 @@
 # Ray Train, one worker, one GPU, 2 epochs, a checkpoint (default storage_path). PASS expected.
 # A storage error (checkpoint on a worker, storage_path on the head) is a LIMIT; the JSON keeps the error.
-from jobcommon import GPU, start, wait_for_nodes
 import trainjob
+from jobcommon import GPU, start, wait_for_nodes
 
 ID = "train_one_gpu"
 start(ID, 2400)

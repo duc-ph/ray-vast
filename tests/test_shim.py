@@ -258,9 +258,9 @@ def test_with_own_ports_a_connect_to_an_own_port_of_the_public_ip_goes_to_the_pr
 def test_with_own_ports_a_connect_to_a_port_that_this_namespace_listens_on_goes_to_the_private_ip(shimmed, family):
     # Ray Serve's HTTP port and a torch MASTER_PORT are not identity ports. gRPC listens on dual-stack IPv6 sockets.
     port = free_port()
-    server = ('socket.socket(); server.bind(("0.0.0.0", %d))' % port if family == "ipv4" else
+    server = (f'socket.socket(); server.bind(("0.0.0.0", {port}))' if family == "ipv4" else
               'socket.socket(socket.AF_INET6); server.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0); '
-              'server.bind(("::", %d))' % port)
+              f'server.bind(("::", {port}))')
     peer = shimmed(f"""
         server = {server}; server.listen()
         c = socket.socket(); c.settimeout(5); c.connect(("{PUBLIC}", {port}))
@@ -308,7 +308,7 @@ def test_a_worker_reaches_a_neighbor_container_on_its_own_public_ip_and_keeps_it
                             "python", "-c", NAME_SERVER, name[-1], *map(str, ports)], check=True, capture_output=True)
         for name in (a, b):
             deadline = time.monotonic() + 60
-            while "ready" not in subprocess.run(["docker", "logs", name], capture_output=True, text=True).stdout:
+            while "ready" not in subprocess.run(["docker", "logs", name], capture_output=True, text=True, check=False).stdout:
                 assert time.monotonic() < deadline, f"{name} did not start"
                 time.sleep(0.5)
         b_ip = subprocess.run(["docker", "inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", b],
@@ -317,9 +317,9 @@ def test_a_worker_reaches_a_neighbor_container_on_its_own_public_ip_and_keeps_it
             ["docker", "exec", "-e", "LD_PRELOAD=/shim/librayvast_shim.so", "-e", f"RAYVAST_PUBLIC_IP={b_ip}",
              "-e", "RAYVAST_PRIVATE_IP=127.0.0.1", "-e", "RAYVAST_LOCALHOST_PORTS=1", "-e", f"RAYVAST_OWN_PORTS={own_a}",
              a, "python", "-c", NAME_CLIENT, b_ip, str(own_b), str(own_a), str(other)],
-            capture_output=True, text=True, timeout=60)
+            capture_output=True, text=True, timeout=60, check=False)
     finally:
-        subprocess.run(["docker", "rm", "-f", a, b], capture_output=True)
+        subprocess.run(["docker", "rm", "-f", a, b], capture_output=True, check=False)
     assert "ANSWERS b a a" in client.stdout, client.stdout + client.stderr
 
 
@@ -349,7 +349,7 @@ def test_a_ray_head_that_advertises_a_public_ip_it_does_not_own_works_only_with_
     out = {}
     for mode in ("shim", "control"):
         done = subprocess.run(["docker", "run", "--rm", "-e", f"MODE={mode}", "-v", f"{SHIM.parent}:/shim:ro", RAY_IMAGE, "bash", "-c",
-                               RAY_SCRIPT], capture_output=True, text=True, timeout=600)
+                               RAY_SCRIPT], capture_output=True, text=True, timeout=600, check=False)
         out[mode] = done.stdout + done.stderr
     assert 'NODES ["ALIVE"]' in out["shim"], out["shim"][-2000:]
     assert "RESULT 7" in out["shim"] and "ERRNO99 0" in out["shim"], out["shim"][-2000:]

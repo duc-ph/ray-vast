@@ -9,6 +9,7 @@ from ray_vast import aws_sg, pki
 from ray_vast.provider import VastNodeProvider
 from ray_vast.vast_api import VastError
 
+
 class FakeVast:
     """The vast boundary, in memory. `instances` maps id -> the dict that list_instances returns."""
 
@@ -37,8 +38,8 @@ class FakeVast:
         if self.fail_create:
             raise VastError("PUT: HTTP 500")
         self.next_id += 1
-        self.requests.append(dict(offer_id=offer_id, image=image, env=env, args=args, label=label, disk_gb=disk_gb,
-                                  identity_ports=identity_ports))
+        self.requests.append({"offer_id": offer_id, "image": image, "env": env, "args": args, "label": label, "disk_gb": disk_gb,
+                              "identity_ports": identity_ports})
         self.instances[self.next_id] = {"id": self.next_id, "label": label, "actual_status": "loading",
                                         "public_ipaddr": None, "status_msg": ""}
         return self.next_id
@@ -107,8 +108,8 @@ def env(tmp_path, head_files):
             groups = ec2.describe_security_groups(GroupIds=group_ids)["SecurityGroups"]
             return sorted(r["CidrIp"] for g in groups for p in g["IpPermissions"] for r in p["IpRanges"])
 
-        yield type("Env", (), dict(vast=vast, clock=clock, make=staticmethod(make), rules=staticmethod(rules),
-                                   ec2=ec2, group_id=group_id, group_ids=group_ids))
+        yield type("Env", (), {"vast": vast, "clock": clock, "make": staticmethod(make), "rules": staticmethod(rules),
+                               "ec2": ec2, "group_id": group_id, "group_ids": group_ids})
         for p in providers:
             p.close()
 
