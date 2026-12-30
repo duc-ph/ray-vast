@@ -15,7 +15,7 @@ Every command takes the path of the cluster YAML. The YAML needs `cluster_name` 
 | `up` | Makes the IAM role, the SSH key pair, the 5 security groups, the instance profile and the EC2 head. Builds a derived image on the head. Starts Ray. |
 | `down` | Removes everything of the cluster. Prints `left: nothing` when done. |
 | `attach` | Opens an SSH shell on the head (user `ubuntu`). |
-| `dashboard` | Copies the cluster token to the laptop, prints the `export` line, and opens an SSH tunnel to port 8265 of the head. |
+| `dashboard` | Copies the cluster token to the laptop, prints the `export` line, and opens an SSH tunnel to port 8265 of the head, and with `provider.metrics: true` also to port 3000. |
 
 ## Options
 
@@ -56,10 +56,12 @@ ray-vast up cluster.yaml
 5. It makes the 5 security groups `ray-vast-<cluster_name>-0` … `-4`, the role policy and the instance profile. Group 0 gets one SSH rule for the public IP of your laptop.
 6. It starts the EC2 head: Ubuntu 24.04, the `instance_type` of the head node type, 60 GB gp3 disk, IMDSv2 required, no Elastic IP. User data installs Docker.
 7. For a private image, it logs in to the registry on the head.
-8. It builds a derived image on the head: `provider.image` plus ray-vast. Read [Where the head gets ray-vast](#where-the-head-gets-ray-vast). It reads the Ray version of the image, and warns if it is not 2.59.
-9. It measures the image size. The size sets the pull limit of the workers.
-10. It copies the vast key to the head, and the registry login of a private image. It makes the CA, the cluster token and the head certificate on the head. The CA key never leaves the head.
-11. It starts the head container `ray-vast-head` and waits until `ray status` answers.
+8. With `provider.metrics: true`, it pulls the Prometheus and Grafana images.
+9. It builds a derived image on the head: `provider.image` plus ray-vast. Read [Where the head gets ray-vast](#where-the-head-gets-ray-vast). It reads the Ray version of the image, and warns if it is not 2.59.
+10. It measures the image size. The size sets the pull limit of the workers.
+11. It copies the vast key to the head, and the registry login of a private image. It makes the CA, the cluster token and the head certificate on the head. The CA key never leaves the head.
+12. It starts the head container `ray-vast-head` and waits until `ray status` answers.
+13. With `provider.metrics: true`, it starts the containers `ray-vast-prometheus` and `ray-vast-grafana`. It does not wait until Grafana answers.
 
 Output:
 
@@ -76,6 +78,11 @@ cluster <cluster_name> is up. Head IP <head ip>.
 ```
 
 `up` prints a line before each long step: the boot of the head, the pull and build of the head image, and the start of Ray. The pull and the build of the head image have a limit of 30 minutes.
+
+With `provider.metrics: true`, `up` prints two more lines:
+
+- `pulling Prometheus and Grafana`, before the `pulling <provider.image>` line. If this pull fails, `up` stops before it starts Ray. The head exists then. Run `ray-vast down`.
+- `charts:    in the dashboard, about a minute from now`, after the `dashboard:` line. Grafana needs this time to start.
 
 `up` adds lines that start with `warning:` when they apply. They come in this order:
 
@@ -170,6 +177,9 @@ ray-vast dashboard cluster.yaml
 1. It copies the cluster token to `~/.ray-vast/<cluster_name>/token` (mode 600).
 2. It prints the `export` line for the Ray CLI, and the command that shows the token. The browser asks for this token. `dashboard` does not print the token.
 3. It opens an SSH tunnel from port 8265 on your laptop to port 8265 on the head. Ctrl-C closes it. Then the command prints `tunnel closed` and exits with code 0.
+
+If the YAML has `provider.metrics: true`, the tunnel also forwards port 3000 on your laptop to Grafana on the head. The browser loads the charts of the dashboard from there.
+If another program uses port 3000 on your laptop, `ssh` prints `bind [127.0.0.1]:3000: Address already in use`. The dashboard and `ray job submit` work, but the charts do not show. Stop the other program, and run `ray-vast dashboard` again.
 
 Output:
 

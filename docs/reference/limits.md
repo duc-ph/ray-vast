@@ -121,6 +121,11 @@ The Ray client port (10001) is not open to your laptop.
 The head runs in one AWS region. The workers can be anywhere that the offer query allows.
 Ray traffic between the head and the workers goes over the public internet.
 
+## Time-series charts need `provider.metrics`
+
+Without `provider.metrics: true`, the Ray Dashboard says `Time-series charts are hidden`. Its tables and logs work.
+You cannot turn the charts on for a cluster that runs. Read [`provider.metrics`](configuration.md#providermetrics).
+
 ## The registry login does not renew
 
 For a private image, the head keeps the registry login that `up` read. It uses this login for each new rental, until `down`.

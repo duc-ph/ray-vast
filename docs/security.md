@@ -77,6 +77,7 @@ For the mechanisms, read [Enrollment and the join token](explanation/architectur
 - The security groups of the head allow SSH from your IP only.
 - They allow the Ray ports and the head server ports from worker IPs only.
 - The dashboard binds to 127.0.0.1. `ray-vast dashboard` uses an SSH tunnel.
+- With `provider.metrics: true`, Prometheus and Grafana also bind to 127.0.0.1 only. The internet and the workers cannot connect to them.
 
 **Someone uses a stolen head credential on AWS**
 
@@ -154,6 +155,16 @@ All nodes share the token and the CA. Ray has no permissions for each node. A no
 ### The metrics port has no authentication
 
 The metrics port (Prometheus export) answers HTTP 200 without a token and without TLS. It shows about 380 `ray_` series. It is read-only.
+
+### The metrics are not encrypted
+
+With `provider.metrics: true`, Prometheus on the head reads the metrics port of each worker every 15 seconds, over the internet and without TLS.
+
+- Anyone on the network path between a worker and the head can read these metrics: the use of CPU, GPU, memory and disk, and the names of your tasks and actors.
+- Anyone on the path can also change them. So a chart can show wrong values.
+- The metrics hold no key and no token.
+- Prometheus and Grafana have no login. Code that runs on the head can read all metrics from them.
+- ray-vast does not give the secrets of the head to the two containers.
 
 ### Worker ports are open to the internet
 

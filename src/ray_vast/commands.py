@@ -42,6 +42,8 @@ UBUNTU_OWNER = "099720109477"
 UBUNTU_AMI_NAME = "ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-amd64-server-*"
 SSH_USER = "ubuntu"
 CONTAINER = "ray-vast-head"
+PROMETHEUS_IMAGE, GRAFANA_IMAGE = "prom/prometheus:v3.17.0", "grafana/grafana:13.4.1"  # only for `provider.metrics: true`
+PROMETHEUS_URL, GRAFANA_URL = "http://127.0.0.1:9090", "http://127.0.0.1:3000"
 HEAD_PORTS = {  # fixed Ray ports on the head
     "node-manager-port": 6380, "object-manager-port": 6381, "metrics-export-port": 6382,
     "dashboard-agent-grpc-port": 6383, "dashboard-agent-listen-port": 6384, "runtime-env-agent-port": 6385,
@@ -288,6 +290,13 @@ def up(config_path, raw_config, session, ssh, *, wheel=None, vast_key, operator_
         except SshError as e:
             raise CliError(f"the login to the registry {registry} as the user {login_user} failed; see the reason below. "
                            f"Run `ray-vast down {config_path}` to remove what was created.\n{redact(str(e), [registry_token])}") from None
+    if provider["metrics"]:
+        out("pulling Prometheus and Grafana")
+        try:
+            ssh.run(head_ip, f"sudo docker pull -q {PROMETHEUS_IMAGE} && sudo docker pull -q {GRAFANA_IMAGE}", timeout=HEAD_IMAGE_TIMEOUT)
+        except SshError as e:
+            raise CliError(f"the pull of the Prometheus and Grafana images (provider.metrics) failed; see the reason below. "
+                           f"Run `ray-vast down {config_path}` to remove what was created.\n{e}") from None
     out(f"pulling {provider['image']} and building the head image (a large image can take many minutes; "
         f"the limit is {HEAD_IMAGE_TIMEOUT // 60} minutes)")
     try:
@@ -330,13 +339,21 @@ def up(config_path, raw_config, session, ssh, *, wheel=None, vast_key, operator_
         "LD_PRELOAD": shim_path, "RAYVAST_PUBLIC_IP": head_ip, "RAYVAST_PRIVATE_IP": private_ip,
         "RAYVAST_LOCALHOST_PORTS": f"{JOB_PORT},{RUNTIME_ENV_PORT}",
     }
+    volumes = f"-v {work}:{work}"
+    if provider["metrics"]:
+        # Ray writes the list of the scrape targets and the Grafana settings into /tmp/ray, with absolute paths. So the other
+        # containers mount the directory at the same path. Mode 1777: the user of the image can have any uid.
+        ssh.run(head_ip, f"mkdir -m 1777 {work}/tmp-ray")
+        volumes += f" -v {work}/tmp-ray:/tmp/ray"
+        env.update(RAY_PROMETHEUS_HOST=PROMETHEUS_URL, RAY_GRAFANA_HOST=GRAFANA_URL,
+                   RAY_GRAFANA_IFRAME_HOST=GRAFANA_URL)  # the browser uses this one, through the tunnel of `ray-vast dashboard`
     ray_start = ["ray", "start", "--head", "--block", f"--node-ip-address={head_ip}", "--port=6379", "--num-cpus=0",
                  "--dashboard-host=127.0.0.1", *(f"--{k}={v}" for k, v in HEAD_PORTS.items()), f"--autoscaling-config={work}/cluster.yaml"]
     out("starting Ray on the head")
     ssh.run(head_ip, " ".join([
         f"sudo docker rm -f {CONTAINER} >/dev/null 2>&1;", "sudo docker run -d", f"--name {CONTAINER}", "--init",
         # shm for Ray's object store (30% of RAM; Docker's default is 64 MB): 0.3 x 1.1 of RAM, as Ray's launcher does.
-        """"--shm-size=$(awk '/MemTotal/ {print int($2 * 0.33)}' /proc/meminfo)k\"""", "--network host", f"-v {work}:{work}",
+        """"--shm-size=$(awk '/MemTotal/ {print int($2 * 0.33)}' /proc/meminfo)k\"""", "--network host", volumes,
         *(f"-e {k}={shlex.quote(v)}" for k, v in env.items()), image_tag, *map(shlex.quote, ray_start)]))
 
     # 6. Wait until Ray answers.
@@ -348,8 +365,37 @@ def up(config_path, raw_config, session, ssh, *, wheel=None, vast_key, operator_
             if attempt == 59:
                 raise
             sleep(5)
+
+    # 7. Prometheus and Grafana, on 127.0.0.1 only: the security groups let worker IPs reach every TCP port of the head.
+    if provider["metrics"]:
+        # Ray lists the head under its public IP, where the security groups block the scrape. So scrape it on 127.0.0.1.
+        ssh.run(head_ip, f"cat > {work}/prometheus.yml", stdin=yaml.safe_dump({
+            "global": {"scrape_interval": "15s"},
+            "scrape_configs": [{
+                "job_name": "ray",
+                "file_sd_configs": [{"files": ["/tmp/ray/prom_metrics_service_discovery.json"]}],
+                "relabel_configs": [
+                    {"source_labels": ["__address__"], "target_label": "instance"},
+                    {"source_labels": ["__address__"], "regex": re.escape(head_ip) + r":(\d+)",
+                     "target_label": "__address__", "replacement": "127.0.0.1:$1"}]}]}))
+        grafana = "/tmp/ray/session_latest/metrics/grafana"
+        grafana_env = {
+            "GF_PATHS_CONFIG": f"{grafana}/grafana.ini", "GF_PATHS_PROVISIONING": f"{grafana}/provisioning",
+            "GF_SERVER_HTTP_ADDR": "127.0.0.1", "GF_AUTH_DISABLE_LOGIN_FORM": "true", "GF_AUTH_BASIC_ENABLED": "false",
+            "GF_ANALYTICS_REPORTING_ENABLED": "false", "GF_ANALYTICS_CHECK_FOR_UPDATES": "false",
+            "GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES": "false", "GF_PLUGINS_PREINSTALL_DISABLED": "true",  # no plugin downloads
+        }
+        options = f"--network host --restart unless-stopped -v {work}/tmp-ray:/tmp/ray:ro"
+        ssh.run(head_ip, f"sudo docker run -d --name ray-vast-prometheus {options} "
+                         f"-v {work}/prometheus.yml:/etc/prometheus/prometheus.yml:ro {PROMETHEUS_IMAGE} "
+                         "--config.file=/etc/prometheus/prometheus.yml --storage.tsdb.path=/prometheus --web.listen-address=127.0.0.1:9090 "
+                         "--storage.tsdb.retention.time=3d --storage.tsdb.retention.size=2GB")
+        ssh.run(head_ip, " ".join([f"sudo docker run -d --name ray-vast-grafana {options}",
+                                   *(f"-e {k}={v}" for k, v in grafana_env.items()), GRAFANA_IMAGE]))
     out(f"cluster {cluster} is up. Head IP {head_ip}.")
     out(f"  dashboard: ray-vast dashboard {config_path}   (then open http://127.0.0.1:8265)")
+    if provider["metrics"]:  # `up` does not wait for Grafana
+        out("  charts:    in the dashboard, about a minute from now")
     out(f"  shell:     ray-vast attach {config_path}")
     return head_ip
 
@@ -484,8 +530,10 @@ def down(cluster, region, session, vast, state_dir, sleep=time.sleep, out=print)
     return left
 
 
-def dashboard(ssh, ip, state_dir, cluster, out=print):
-    """Copy the cluster token to `<state_dir>/<cluster>/token`, print the env line for the Ray CLI, open the tunnel."""
+def dashboard(ssh, ip, state_dir, cluster, metrics=False, out=print):
+    """Copy the cluster token to `<state_dir>/<cluster>/token`, print the env line for the Ray CLI, open the tunnel.
+    `metrics`: forward the port of Grafana too, because the browser loads the charts from there. When the port is in use on
+    the laptop, ssh prints a warning and opens the rest of the tunnel."""
     token = ssh.run(ip, f"cat /home/{SSH_USER}/ray-vast-{cluster}/secrets/token").strip()
     token_file = Path(state_dir) / cluster / "token"
     token_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -498,7 +546,7 @@ def dashboard(ssh, ip, state_dir, cluster, out=print):
     out("dashboard at http://127.0.0.1:8265 (Ctrl-C to close the tunnel); use --address http://127.0.0.1:8265")
     out(f"the browser asks for a token; get it with: cat {shlex.quote(str(token_file))}")
     try:
-        return ssh.interactive(ip, "-N", "-L", "8265:127.0.0.1:8265")
+        return ssh.interactive(ip, "-N", "-L", "8265:127.0.0.1:8265", *(["-L", "3000:127.0.0.1:3000"] if metrics else []))
     except KeyboardInterrupt:  # Ctrl-C is the normal way to close the tunnel; subprocess.call has already killed ssh
         out("tunnel closed")
         return 0
@@ -572,7 +620,7 @@ def run(args):
                                f"on the machine where it runs. Run attach and dashboard there.")
             if args.command == "attach":
                 return ssh.interactive(ip, "-t")
-            return dashboard(ssh, ip, state_dir, cluster)
+            return dashboard(ssh, ip, state_dir, cluster, metrics=(raw.get("provider") or {}).get("metrics") is True)
     except botocore.exceptions.ProfileNotFound as e:  # user errors: one line, no traceback
         print(f"ray-vast {args.command}: the AWS profile {e.kwargs.get('profile')!r} (AWS_PROFILE) does not exist", file=sys.stderr)
         return 1

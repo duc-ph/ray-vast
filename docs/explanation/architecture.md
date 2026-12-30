@@ -37,12 +37,13 @@ flowchart TB
 
 ## The head
 
-The head is one EC2 instance in a region that you choose. It runs one Docker container, `ray-vast-head`, with the host network.
+The head is one EC2 instance in a region that you choose. Ray runs in one Docker container, `ray-vast-head`, with the host network.
 
 - **Why EC2.** A vast instance can stop at any time, and on many hosts its IP can change. If the head stops, the cluster is lost. EC2 gives a stable head.
 - **Security groups.** The head's security groups allow SSH from your IP only. They allow the Ray and head server ports from worker IPs only. So a DDoS on the internet can stop single workers, but not the cluster.
 - **One image.** The head runs your image plus the ray-vast package (a derived image that `up` builds on the head). So Python and Ray are the same on all nodes.
 - **One process does the work.** The provider runs in the Ray monitor process, next to the autoscaler. The head server is a thread in the provider. The provider keeps all its state in memory.
+- **Optional metrics.** With `provider.metrics: true`, Prometheus and Grafana run in two more containers. Ray writes the list of all nodes to a file, and Prometheus reads it. So workers join and leave the charts without a restart.
 - **No CPU for tasks.** The head declares `CPU: 0`. Tasks and actors with resources run on the workers.
 
 ## The provider
@@ -120,6 +121,7 @@ So each worker tests hairpin NAT before it enrolls. It connects to its own publi
 | 6380–6383 | Ray node manager, object manager, metrics, agent gRPC | Worker IPs |
 | 6384, 6385 | Job port, runtime-env agent | 127.0.0.1 only |
 | 8265 | Ray dashboard | 127.0.0.1 only (use `ray-vast dashboard`) |
+| 3000, 9090 | Grafana, Prometheus (only with `provider.metrics: true`) | 127.0.0.1 only |
 | 10002–10100 | Ray worker processes | Worker IPs |
 | 7443 | Head server: bootstrap, CA, enrollment (TLS) | Worker IPs |
 | 7444 | Head server: heartbeat, reports (mTLS) | Worker IPs |
