@@ -26,6 +26,29 @@ def label(cluster):
     return f"ray-vast:{cluster}"
 
 
+def redact(text, secrets):
+    """Return `text`, or one fixed message if it holds a secret or the first 8 characters of one (a cut-off secret).
+    The compare ignores the escapes of JSON and of a Python repr. Cut the text after this call, never before it."""
+    def plain(s):
+        return re.sub(r"\\+u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), s).replace("\\", "")
+
+    if any(start in plain(text) for start in (plain(s)[:8] for s in secrets) if start):
+        return "<hidden: the answer of vast holds a secret>"
+    return text
+
+
+def parse_image_login(login):
+    """Return (user, token, registry) of a login string `-u <user> -p <token> <registry>`, as for `docker login`.
+    The registry comes last; without one it is Docker Hub. The error does not show the string."""
+    words, values = login.split(), {}
+    while len(words) > 1 and words[0] in ("-u", "--username", "-p", "--password"):
+        values[words[0].lstrip("-")[0]] = words[1]
+        words = words[2:]
+    if len(values) != 2 or len(words) > 1 or (words and words[0].startswith("-")):
+        raise ValueError("the image login must have the form `-u <user> -p <token> <registry>` (its value is not shown)")
+    return values["u"], values["p"], words[0] if words else "docker.io"
+
+
 def sweep(vast, instances, cluster, keep=()):
     """Destroy each instance in `instances` (a vast list) that has the cluster's label and whose ID is not in `keep`.
     Return their IDs. The one sweep of the start-up sweep, the orphan sweep and `down`. The caller passes the list,
@@ -61,7 +84,7 @@ class VastClient:
     def _request(self, method, path, json=None, retry_unsafe=True, secrets=()):
         """Return the response, or None for HTTP 404. Retries 429, 5xx and connection errors with backoff.
 
-        `secrets`: literal values to remove from an error body.
+        `secrets`: an error body that holds one of these values is hidden (`redact`).
         """
         headers = {"Authorization": f"Bearer {self._api_key}"}
         for attempt in range(1, TRIES + 1):
@@ -79,11 +102,9 @@ class VastClient:
                 if status < 400:
                     return resp
                 if not (status == 429 or (status >= 500 and retry_unsafe)) or attempt == TRIES:
-                    body = resp.text
+                    body = redact(resp.text, secrets)  # first: the patterns can cut a secret in half
                     for pattern in _SECRET_RES:
                         body = pattern.sub(lambda m: (m.group(1) + '"<redacted>"') if m.lastindex else "Bearer <redacted>", body)
-                    for secret in secrets:
-                        body = body.replace(secret, "<redacted>")
                     body = body[:300]
                     raise VastError(f"{method} {path}: HTTP {status}: {body}", status=status)
             delay = min(BACKOFF_BASE_S * 2 ** (attempt - 1), BACKOFF_MAX_S) * (1 + self._jitter())
@@ -99,9 +120,10 @@ class VastClient:
             raise VastError("POST /bundles/: HTTP 404", status=404)
         return resp.json()["offers"]
 
-    def create_instance(self, offer_id, image, env, args, label, disk_gb, identity_ports):
+    def create_instance(self, offer_id, image, env, args, label, disk_gb, identity_ports, image_login=None):
         """Rent `offer_id` with the first `identity_ports` identity ports and return the new instance ID. The
-        per-instance key in the response is dropped."""
+        per-instance key in the response is dropped. `image_login`: the registry login for a private image, in a form
+        that `parse_image_login` accepts; vast gets it in the one form of its docs."""
         body = {
             "client_id": "me",
             "image": image,
@@ -111,8 +133,12 @@ class VastClient:
             "label": label,
             "disk": disk_gb,
         }
-        # vast may echo the env in an error, in any form: remove the literal secret values (the join token).
+        # vast may echo the env in an error, in any form: `redact` hides an error that holds one of these values (the join token).
         secrets = [v for k, v in env.items() if v and re.search("token|key", k, re.IGNORECASE)]
+        if image_login:
+            user, registry_token, registry = parse_image_login(image_login)
+            body["image_login"] = f"-u {user} -p {registry_token} {registry}"
+            secrets.append(registry_token)
         # A 5xx or a lost connection may still have rented the offer, so only 429 retries (no duplicate rentals).
         resp = self._request("PUT", f"/asks/{offer_id}/", json=body, retry_unsafe=False, secrets=secrets)
         if resp is None:
@@ -121,10 +147,7 @@ class VastClient:
         result.pop("instance_api_key", None)
         if not result.get("success", True) or "new_contract" not in result:
             reason = {k: result.get(k) for k in ("success", "error", "msg") if k in result}
-            message = f"PUT /asks/{offer_id}/: {reason}"
-            for secret in secrets:
-                message = message.replace(secret, "<redacted>")
-            raise VastError(message[:300])
+            raise VastError(f"PUT /asks/{offer_id}/: {redact(str(reason), secrets)[:300]}")
         log.info("rented offer %s as instance %s", offer_id, result["new_contract"])
         return int(result["new_contract"])
 

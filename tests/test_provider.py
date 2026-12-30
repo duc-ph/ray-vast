@@ -699,6 +699,37 @@ def test_vast_api_url_in_the_provider_config_points_the_vast_client_at_it(env, t
     assert seen["base_url"] == "http://127.0.0.1:1/api/v0"
 
 
+def test_each_rental_sends_the_image_login_from_the_secrets_dir(env, tmp_path, caplog):
+    caplog.set_level("DEBUG")
+    (tmp_path / "secrets" / "image_login").write_text("-u me -p hush-token ghcr.io\n")
+    env.vast.offers = [offer(1, 11), offer(2, 22)]
+    p = env.make(image_login_env="DOCKER_LOGIN")
+    create(p)
+    assert [r["image_login"] for r in env.vast.requests] == ["-u me -p hush-token ghcr.io"] * 2
+    env.vast.instances[101].update(actual_status="exited", status_msg="Error: login -u me -p hush-token ghcr.io: denied")
+    p.reconcile_once()
+    assert "instance status 'exited': <hidden" in caplog.text
+    assert "hush" not in caplog.text + repr(p) + repr(p.provider_config) + repr(p.state.blocklist)
+
+
+def test_without_image_login_env_a_rental_sends_no_login(env, tmp_path):
+    (tmp_path / "secrets" / "image_login").write_text("-u me -p hush-token ghcr.io")
+    env.vast.offers = [offer(1, 11)]
+    create(env.make())
+    assert [r["image_login"] for r in env.vast.requests] == [None]
+
+
+@pytest.mark.parametrize("content, error, match", [
+    (None, FileNotFoundError, "secrets/image_login"), ("", ValueError, "image login"), ("-p hush-token", ValueError, "image login"),
+])
+def test_a_missing_or_bad_image_login_file_stops_the_provider_at_start(env, tmp_path, content, error, match):
+    if content is not None:
+        (tmp_path / "secrets" / "image_login").write_text(content)
+    with pytest.raises(error, match=match) as e:
+        env.make(image_login_env="DOCKER_LOGIN")
+    assert "hush" not in str(e.value) and env.vast.calls == []
+
+
 def test_each_candidate_gets_its_own_join_token_in_the_create_env(env):
     env.vast.offers = [offer(1, 11), offer(2, 12)]
     p = env.make()

@@ -434,3 +434,18 @@ def test_the_port_constants_of_the_worker_match_the_copies_on_the_head():
     assert config.MIN_DIRECT_PORTS == bootstrap.FIXED_PORTS + bootstrap.MIN_WORKER_PORTS == 6 + 4
     assert config.WORKER_PORTS == len(vast_api.IDENTITY_PORTS) - bootstrap.FIXED_PORTS == 64 - 6
     assert config.MAX_PROCESSES == config.WORKER_PORTS - bootstrap.LIBRARY_PORTS == 54
+
+
+def test_bootstrap_keeps_the_name_of_the_image_login_variable():
+    config, _ = bootstrap_config(make(**{"provider.image_login_env": "DOCKER_LOGIN"}))
+    assert config["provider"]["image_login_env"] == "DOCKER_LOGIN"
+    assert "image_login_env" not in bootstrap_config(make())[0]["provider"]
+
+
+@pytest.mark.parametrize("value", [None, "", 5, True, ["-u", "me", "-p", "hush"], "-u me -p hush ghcr.io", "hush/+=", "HUSH\n"])
+def test_bootstrap_rejects_an_image_login_env_that_is_no_variable_name_and_does_not_show_it(value):
+    config = make()
+    config["provider"]["image_login_env"] = value
+    with pytest.raises(ValueError, match="provider.image_login_env must be the name of an environment variable") as e:
+        bootstrap_config(config)
+    assert "hush" not in str(e.value).lower()
