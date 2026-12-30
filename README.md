@@ -3,25 +3,19 @@
 Run a Ray cluster with the head on AWS EC2 and the workers on vast.ai.
 You keep the normal Ray workflow. Only the cluster commands change: `ray-vast up`, `ray-vast dashboard` and `ray-vast down`.
 
-**Documentation (work in progress): https://duc-ph.github.io/ray-vast/**
+**Documentation: https://duc-ph.github.io/ray-vast/**
 
 ## Why
 
-Usually, all nodes of a Ray cluster come from one cloud provider, such as AWS, GCP or Azure. The nodes are in one private network. In this network, they communicate simply and securely.
+vast.ai is a market with cheaper GPUs than the large cloud providers. But its instances do not fit a normal Ray cluster:
 
-vast.ai is a market with cheaper GPUs. But vast instances have many constraints:
+- An instance is a container on a host that many renters can share.
+- Instances communicate over the public internet, across NAT. There is no private network.
+- An instance can stop at any time, and its IP address can change.
+- The number of ports, processes and threads has hard limits.
 
-- An instance is not a VM. It is a container on a host. Many renters (co-tenants) can share one host.
-- The instances communicate over the internet, not over a private network.
-- An instance can stop at any time. Its IP address can change.
-- The number of ports and the number of processes and threads have hard limits.
-
-## What ray-vast does
-
-- It implements a Ray autoscaler that works with these constraints.
-- It lets the nodes communicate over the internet.
-- No critical endpoint is accessible without credentials. All traffic is encrypted. Co-tenants on the same host cannot read it.
-- We evaluated the Ray libraries on vast: Core, Data, Train, Tune, Serve and RLlib. The results are in the table below.
+ray-vast gives Ray an autoscaler that rents vast instances and works within these limits.
+TLS encrypts the Ray traffic between the nodes, and each Ray call needs a token.
 
 The vast host has root access to the worker container. Read the [security model](https://duc-ph.github.io/ray-vast/security/) before you use private data.
 
@@ -44,20 +38,16 @@ The vast host has root access to the worker container. Read the [security model]
 pip install ray-vast "ray[default]==2.59.*"
 ```
 
-Keep the Ray pin. Ray on your laptop must match Ray in the cluster image.
+Keep the Ray pin. Ray on your laptop must match Ray in the cluster image, and ray-vast is tested only with Ray 2.59.
 Then follow [Getting started](https://duc-ph.github.io/ray-vast/getting-started/).
 
 ## Documentation
 
-- [Getting started](https://duc-ph.github.io/ray-vast/getting-started/): your first cluster, step by step.
+- [Getting started](https://duc-ph.github.io/ray-vast/getting-started/)
 - Run your work: [submit jobs](https://duc-ph.github.io/ray-vast/libraries/jobs/), [Ray libraries](https://duc-ph.github.io/ray-vast/libraries/), [many tasks or actors](https://duc-ph.github.io/ray-vast/libraries/many-tasks/).
 - How-to guides: [choose node types and GPU images](https://duc-ph.github.io/ray-vast/how-to/node-types/), [control cost](https://duc-ph.github.io/ray-vast/how-to/control-cost/), [troubleshoot](https://duc-ph.github.io/ray-vast/how-to/troubleshoot/), [clean up](https://duc-ph.github.io/ray-vast/how-to/clean-up/).
 - Reference: [CLI](https://duc-ph.github.io/ray-vast/reference/cli/), [configuration](https://duc-ph.github.io/ray-vast/reference/configuration/), [limits](https://duc-ph.github.io/ray-vast/reference/limits/), [AWS permissions](https://duc-ph.github.io/ray-vast/reference/iam/), [changelog](https://duc-ph.github.io/ray-vast/reference/changelog/).
 - How it works: [architecture](https://duc-ph.github.io/ray-vast/explanation/architecture/), [security model](https://duc-ph.github.io/ray-vast/security/).
-
-## Status
-
-Tested with Ray 2.59.
 
 ## Contributing
 

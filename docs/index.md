@@ -1,62 +1,35 @@
 # ray-vast
 
-This document is a work in progress.
-
 ray-vast runs a Ray cluster with the head on AWS EC2 and the workers on [vast.ai](https://vast.ai/).
 You keep the normal Ray workflow. Only the cluster commands change: `ray-vast up`, `ray-vast dashboard` and `ray-vast down`.
 
 ## Why
 
-Usually, all nodes of a Ray cluster come from one cloud provider, such as AWS, GCP or Azure. The nodes are in one private network. In this network, they communicate simply and securely.
+vast.ai is a market with cheaper GPUs than the large cloud providers. But its instances do not fit a normal Ray cluster:
 
-vast.ai is a market with cheaper GPUs. But vast instances have many constraints:
+- An instance is a container on a host that many renters can share.
+- Instances communicate over the public internet, across NAT. There is no private network.
+- An instance can stop at any time, and its IP address can change.
+- The number of ports, processes and threads has hard limits.
 
-- An instance is not a VM. It is a container on a host. Many renters (co-tenants) can share one host.
-- The instances communicate over the internet, not over a private network.
-- An instance can stop at any time. Its IP address can change.
-- The number of ports and the number of processes and threads have hard limits.
-
-## What ray-vast does
-
-- It implements a Ray autoscaler that works with these constraints.
-- It lets the nodes communicate over the internet.
-- No critical endpoint is accessible without credentials. All traffic is encrypted. Co-tenants on the same host cannot read it.
-- We evaluated the Ray libraries on vast: Core, Data, Train, Tune, Serve and RLlib. Read the results in [Ray libraries](libraries/index.md).
+ray-vast gives Ray an autoscaler that rents vast instances and works within these limits.
+TLS encrypts the Ray traffic between the nodes, and each Ray call needs a token.
 
 The vast host has root access to the worker container. Read the [Security model](security.md) before you use private data.
 
 ## How it works
 
-```mermaid
-flowchart LR
-  laptop["Your laptop<br/>ray-vast CLI<br/>ray job submit"]
-  subgraph aws["AWS EC2"]
-    head["Head<br/>Ray head + autoscaler<br/>ray-vast provider<br/>head server"]
-  end
-  subgraph vast["vast.ai"]
-    w1["Worker 1<br/>watchdog + Ray"]
-    w2["Worker 2<br/>watchdog + Ray"]
-  end
-  laptop -- "SSH tunnel (dashboard, jobs)" --> head
-  head -- "rent and destroy (vast API)" --> vast
-  w1 -- "enroll, heartbeat (TLS)" --> head
-  w2 -- "enroll, heartbeat (TLS)" --> head
-  w1 <-- "Ray traffic (TLS + token)" --> w2
-```
-
 1. `ray-vast up` makes the EC2 head and starts Ray on it.
-2. Your job asks for resources. The autoscaler asks the ray-vast provider for a worker.
-3. The provider rents vast instances. Each instance is a candidate. It downloads the bootstrap (a small program) from the head. The bootstrap checks the host and enrolls the candidate.
-4. The enrolled candidate is now a worker. It joins Ray and runs your tasks.
-5. Ray removes an idle worker after `idle_timeout_minutes`. A worker that loses the head destroys itself.
+2. Your job asks for resources. The autoscaler rents vast instances.
+3. Each instance checks its host, proves its identity to the head, and joins Ray as a worker.
+4. Ray runs your tasks on the workers.
+5. Ray removes an idle worker after `idle_timeout_minutes`. `ray-vast down` removes the head and all workers.
 
-Read [Architecture](explanation/architecture.md) for the details.
+Read [Architecture](explanation/architecture.md) for more.
 
-## Links
+## Start here
 
 - [Getting started](getting-started.md): your first cluster, step by step.
 - [Submit jobs](libraries/jobs.md) and [Ray libraries](libraries/index.md): run your work.
-- [How-to guides](how-to/node-types.md): choose GPUs, control cost, troubleshoot.
-- [Reference](reference/cli.md): the CLI, the configuration, the limits.
-- [How it works](explanation/architecture.md): the architecture, enrollment, the watchdog and the [security model](security.md).
-- Source code: [github.com/duc-ph/ray-vast](https://github.com/duc-ph/ray-vast).
+- [Configuration](reference/configuration.md): the cluster YAML.
+- [Find logs and troubleshoot](how-to/troubleshoot.md): when something fails.

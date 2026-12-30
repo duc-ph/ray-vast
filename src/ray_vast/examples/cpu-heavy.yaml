@@ -1,6 +1,6 @@
 # A CPU-heavy variant: one GPU and many CPU cores in each worker.
 # CPU is the number of Ray CPUs of each worker. The offer must have at least this many effective cores.
-# Do not set CPU above 58. Each Ray worker process needs one worker port.
+# A worker runs at most 54 processes at once. With CPU above 54, use num_cpus above 1 for each task and actor.
 # Every field is listed. A commented-out field keeps its default or does not apply here.
 # Reference: https://duc-ph.github.io/ray-vast/reference/configuration/
 
@@ -31,9 +31,7 @@ available_node_types:
     node_config:
       # disk_gb: 50                 # disk of the instance in GB (default: 50)
       offer_query:                  # required: which vast offers this type can rent (vast API form)
-        # Highly recommended: keep these two lines (a survey of 431 vast machines). Not started in 12 min: 2% of verified
-        # hosts, 50% of deverified hosts. All identity ports reachable from outside: 100% of datacenter hosts, 77% of
-        # unverified hosts.
+        # Highly recommended: keep these two lines. Fewer of these hosts fail to start or have closed ports.
         verified: {eq: true}
         datacenter: {eq: true}
         gpu_ram: {gte: 8000}                # MB (any size: few hosts have 32 cores and a small GPU)

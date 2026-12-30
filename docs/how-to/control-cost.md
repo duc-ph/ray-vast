@@ -1,68 +1,39 @@
 # Control cost
 
-A ray-vast cluster costs money in two places: the vast workers and the EC2 head.
-This page tells you how to limit both.
+You pay vast for the workers and AWS for the head.
 
 ## Set a budget
 
-`provider.max_dollars_per_hour` is required. It is a hard limit on the sum of `dph_total` over all workers, candidates and rentals in progress.
-The provider does not rent an offer that would take the sum above the limit.
+`provider.max_dollars_per_hour` limits the hourly price (`dph_total`) of all workers and candidates together. The provider does not rent above it.
+A candidate is an instance that is rented but not yet a worker.
 
 ```yaml
 provider:
   max_dollars_per_hour: 3.0
 ```
 
-When the budget stops a rental, the autoscaler tries again later. Jobs wait.
-`ray status` on the head then shows the node type under "Recent failures" as `LaunchFailed`.
-The reason (`every matching offer would pass max_dollars_per_hour`) is in the head log. Read [Find logs and troubleshoot](troubleshoot.md).
+When the budget stops a rental, jobs wait and the autoscaler tries again later. Read [`LaunchFailed` in `ray status`](troubleshoot.md#launchfailed-in-ray-status).
 
-The limit is for one cluster, per hour. It is not a total spend limit.
+The limit is for one cluster, per hour. It is not a limit on the total spend. It does not include the head, or the traffic that some hosts bill for each GB (`inet_down_cost`, `inet_up_cost`).
 
 ## Remove idle workers
 
-`idle_timeout_minutes` is a Ray field. Ray removes a worker after it is idle for this time.
+`idle_timeout_minutes` sets how long an idle worker stays. A short timeout saves money. A long timeout keeps the workers ready for the next job. Without this field, idle workers stay until `ray-vast down`.
 
-```yaml
-idle_timeout_minutes: 5
-```
+`min_workers` keeps that many workers of a node type running at all times, also when they are idle. Use `min_workers: 0` to pay only when jobs run.
 
-A short timeout saves money. A long timeout keeps idle workers for the next job.
-
-## Limit the cluster size
-
-- `max_workers` at the top level limits the number of workers in the cluster.
-- `max_workers` in each node type limits the workers of that type.
-- `min_workers` in a node type keeps that many workers running at all times. They cost money while they are idle. Use `min_workers: 0` to pay only when jobs run.
+`max_workers` limits the workers of the cluster or of one node type.
 
 ## Rent fewer candidates
 
-For each slot, the provider rents up to `candidate_factor` candidates (default 2). The provider destroys the extra candidates soon after the slots are full. So an extra candidate costs a few cents at most.
-Read [Worker life cycle and the watchdog](../explanation/architecture.md#worker-life-cycle-and-the-watchdog) for how candidates work.
+By default, the provider rents up to 2 candidates for each worker that Ray asks for, because some hosts fail. It destroys the extra ones after the workers arrive. An extra candidate usually costs a few cents, and more for expensive GPUs.
 
-To rent no extra candidates, set `candidate_factor` to 1:
-
-```yaml
-provider:
-  candidate_factor: 1
-```
-
-Then a host that fails costs a retry, and a worker can arrive later.
-
-## Keep verified and datacenter in the offer query
-
-An unverified or non-datacenter host can be cheaper. But more of these hosts never start, or fail the port check. Each such host costs a retry, and the worker arrives later. Keep `verified: {eq: true}` and `datacenter: {eq: true}` in the offer query. Read [Keep verified and datacenter in the offer query](node-types.md#keep-verified-and-datacenter-in-the-offer-query).
+With `provider.candidate_factor: 1`, it rents no extra candidate. Then a worker arrives later when a host fails.
 
 ## The EC2 head
 
-The head runs until you run `ray-vast down`. The default `t3.large` costs about $0.08 per hour in `us-west-2`, plus the 60 GB disk.
+The head runs until you run `ray-vast down`. The default `t3.large` costs about $0.08 per hour in `us-west-2`, plus a 60 GB disk.
 Change the type with `node_config.instance_type` of the head node type.
-
-## Watch the spend
-
-- The vast console shows each instance, its price and your credit. The instances of a cluster have the label `ray-vast:<cluster_name>`.
-- The vast CLI lists them too: `vastai show instances`.
-- `ray status` on the head shows the running workers and the pending demand.
 
 ## Always run `down`
 
@@ -70,7 +41,6 @@ Change the type with `node_config.instance_type` of the head node type.
 ray-vast down cluster.yaml
 ```
 
-`down` removes the head and every vast instance of the cluster. Read [CLI](../reference/cli.md#ray-vast-down).
-If `up` failed, run `down` too. Read [Clean up after a failure](clean-up.md).
+Run it also after a failed `up`, and [when the head is lost](../explanation/architecture.md#when-the-head-dies). The output must end with `left: nothing`. If it does not, read [Clean up after a failure](clean-up.md).
 
-If the head stops, the workers destroy themselves. Read [When the head dies](../explanation/architecture.md#when-the-head-dies).
+To check what runs, look at the vast console or run `vastai show instances`. The instances of a cluster have the label `ray-vast:<cluster_name>`.
