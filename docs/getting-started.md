@@ -54,7 +54,7 @@ Edit `cluster.yaml`. Set the region of the head and your budget:
 --8<-- "src/ray_vast/examples/gpu-24gb.yaml"
 ```
 
-The fields are in [Configuration](reference/configuration.md). The other examples are `gpu-80gb.yaml` and `cpu-heavy.yaml`.
+The fields are in [Configuration](reference/configuration.md).
 
 ## 5. Start the cluster
 
@@ -94,14 +94,8 @@ dashboard at http://127.0.0.1:8265 (Ctrl-C to close the tunnel); use --address h
 the browser asks for a token; get it with: cat /home/you/.ray-vast/gpu-24gb/token
 ```
 
-Keep this terminal open. The dashboard is at http://127.0.0.1:8265.
-The browser asks for a token. To get the token, run the `cat` command from the output in a second terminal:
-
-```bash
-cat /home/you/.ray-vast/gpu-24gb/token
-```
-
-Paste the token into the page.
+Keep this terminal open. Open http://127.0.0.1:8265.
+The browser asks for a token. Run the `cat` command from the output in a second terminal, and paste the token into the page.
 
 ## 7. Submit a job
 
@@ -141,7 +135,7 @@ The autoscaler rents a GPU worker on vast.ai. This takes 1 to several minutes. T
 
 ## 8. Remove the cluster
 
-Stop the tunnel with Ctrl-C. Then run:
+The cluster costs money until you do this step. Stop the tunnel with Ctrl-C. Then run:
 
 ```bash
 ray-vast down cluster.yaml
@@ -151,7 +145,6 @@ The output ends with `left: nothing`. If something is left, run `down` again.
 
 ## Next steps
 
-- [Submit jobs](libraries/jobs.md)
-- [Ray libraries](libraries/index.md)
-- [Choose node types and GPU images](how-to/node-types.md)
-- [Security model](security.md)
+- [Submit jobs](libraries/jobs.md) and use the [Ray libraries](libraries/index.md).
+- [Choose node types and GPU images](how-to/node-types.md).
+- Read the [Security model](security.md) before you use private data.

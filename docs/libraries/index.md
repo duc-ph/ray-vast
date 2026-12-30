@@ -1,8 +1,5 @@
 # Ray libraries
 
-All Ray libraries run on a ray-vast cluster. Some need an extra change on vast.
-Each library page tells what works, what is different on vast, and which settings to use.
-
 Send your work with `ray job submit`. Read [Submit jobs](jobs.md).
 
 | Library | One worker | Many workers | What to know |
@@ -16,8 +13,4 @@ Send your work with `ray job submit`. Read [Submit jobs](jobs.md).
 
 ✅ works. 🟨 works with an extra change. ❌ the main use fails.
 
-## Processes at once
-
-Each worker runs a limited number of Ray processes (tasks and actors) at the same time. We call this number *N*.
-With the defaults of each library, your work fits. You need the settings of a library page only in special cases, for example many small tasks.
-Read [Many tasks or actors](many-tasks.md).
+Each worker runs a limited number of Ray processes at the same time (*N*). With the defaults of each library, your work usually fits. Read [Many tasks or actors](many-tasks.md) for the exceptions.
