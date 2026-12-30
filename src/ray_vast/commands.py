@@ -421,9 +421,14 @@ def down(cluster, region, session, vast, state_dir, sleep=time.sleep, out=print)
             sleep(5)
         return 0
 
-    head_ids = [i["InstanceId"] for i in _head_instances(ec2, cluster)]
+    try:
+        head_ids = [i["InstanceId"] for i in _head_instances(ec2, cluster)]
+        if head_ids:
+            ec2.terminate_instances(InstanceIds=head_ids)
+    except (botocore.exceptions.ClientError, botocore.exceptions.BotoCoreError):
+        out("the head could not be terminated, so nothing was cleaned up: the head and vast instances can still run and cost money")
+        raise
     if head_ids:
-        ec2.terminate_instances(InstanceIds=head_ids)
         out(f"terminating head {', '.join(head_ids)}")
 
     if vast is None:
@@ -441,7 +446,7 @@ def down(cluster, region, session, vast, state_dir, sleep=time.sleep, out=print)
             path.unlink(missing_ok=True)
         shutil.rmtree(Path(state_dir) / cluster, ignore_errors=True)
 
-    sweep_vast(max(unused_rounds, 1))  # both sweeps share the 60 rounds, so an instance that vast keeps listing costs 5 minutes once
+    sweep_vast(max(unused_rounds, 1))  # both sweeps share the 60 rounds, so an instance that vast keeps listing costs the wait only once
     vast_left, vast_problem = ["vast instances (not checked)"], ""
     if vast:
         try:

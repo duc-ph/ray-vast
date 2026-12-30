@@ -882,7 +882,7 @@ def test_down_with_a_refused_destroy_claims_no_success_and_waits_once(aws, clust
     assert left == ["vast instance 1"] and what_is_left(aws, FakeVast()) == []
     assert not [m for m in messages if m.startswith("destroyed")]
     assert messages[-1].startswith("vast cleanup failed") and "run `ray-vast down` again" in messages[-1]
-    assert sum(sleeps) <= 61 * 5  # the sweep before the head is terminated uses the 5 minutes; the sweep after it tries once
+    assert sleeps == [5] * 61  # the sweep before the head is terminated uses the 5 minutes; the sweep after it tries once
 
 
 def waiter_fails(monkeypatch):
@@ -928,6 +928,7 @@ def test_main_down_with_an_aws_error_still_finishes_vast_then_reports_both(runni
     assert out[-1].startswith("AWS cleanup failed") and "run `ray-vast down` again" in out[-1]
     assert captured.err.strip().splitlines()[-1] == error and "Traceback" not in captured.err
     assert len(deleted_groups) == (0 if failure == "wait for the head" else 5)
+    assert (home / ".ray-vast" / f"{CLUSTER}.json").exists()  # the state files stay for the next `down`
 
 
 def test_main_down_reports_a_vast_problem_and_an_aws_error_together(running_cluster, aws, home, cluster_yaml, monkeypatch, capsys):
@@ -946,9 +947,11 @@ def test_down_does_not_sweep_vast_when_the_head_could_not_be_told_to_terminate(a
     run_up(aws, cluster_yaml, wheel, tmp_path)
     aws.events.register("before-call.ec2.TerminateInstances", aws_error("UnauthorizedOperation", "TerminateInstances"))
     vast = FakeVast([{"id": 1, "label": f"ray-vast:{CLUSTER}"}])
+    messages = []
     with pytest.raises(botocore.exceptions.ClientError, match="UnauthorizedOperation"):
-        commands.down(CLUSTER, REGION, aws, vast, tmp_path / "state", sleep=lambda s: None, out=lambda m: None)
+        commands.down(CLUSTER, REGION, aws, vast, tmp_path / "state", sleep=lambda s: None, out=messages.append)
     assert [i["id"] for i in vast.instances] == [1]
+    assert len(messages) == 1 and "the head and vast instances can still run and cost money" in messages[0]
 
 
 def test_down_goes_on_after_a_failed_destroy_and_tries_again(aws, tmp_path, caplog):

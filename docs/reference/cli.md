@@ -117,7 +117,7 @@ ray-vast down cluster.yaml
 `down` does these steps:
 
 1. It terminates the EC2 head.
-2. It destroys every vast instance with the label `ray-vast:<cluster_name>`. It lists again until none is left, for at most 5 minutes.
+2. It destroys every vast instance with the label `ray-vast:<cluster_name>`. It lists again until none is left, at most 60 times.
 3. It waits until the head is terminated. Then it deletes the 5 security groups, the key pair, the instance profile and the role.
 4. It deletes the state files in `~/.ray-vast/`, with the private SSH key.
 5. It does step 2 again, because the head can rent an instance while it shuts down.
@@ -144,7 +144,7 @@ Rules:
 - If the vast API fails, `down` still cleans AWS. If the last check of vast fails too, `down` prints `left: vast instances (not checked)`.
 - If vast instances are left or not checked, `down` prints `vast cleanup failed` with the reason. Check the vast key, and run `down` again.
 - If the AWS cleanup fails after the head was told to terminate, `down` still destroys the vast instances. It prints `left: AWS resources (not checked)` and `AWS cleanup failed`, and keeps the state files. Run `down` again.
-- If `down` cannot terminate the head, it stops with the AWS error. It does not destroy the vast instances, because the head would rent new ones.
+- If `down` cannot terminate the head, it says that nothing was cleaned up, and stops with the AWS error. It does not destroy the vast instances, because the head would rent new ones.
 - Without a vast key, `down` cleans AWS, warns that the vast instances were not swept, and exits with code 1. Read [Clean up after a failure](../how-to/clean-up.md).
 
 ## `ray-vast attach`
