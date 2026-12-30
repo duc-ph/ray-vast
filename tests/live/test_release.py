@@ -47,9 +47,10 @@ def test_the_getting_started_tutorial_verbatim(record, release):
         printed = [proc.stdout.readline() for _ in range(4)]
         record.require("the dashboard tunnel opens", wait_port(8265, 60), printed)
         export = next(line.strip() for line in printed if line.strip().startswith("export "))
-        (work / "hello.py").write_text(HELLO)
+        (work / "job").mkdir()  # not `work`: it holds `.env`, and Ray sends the whole directory to the vast host
+        (work / "job/hello.py").write_text(HELLO)
         done = release.shell(f"source .venv/bin/activate && {export} && ray job submit --address http://127.0.0.1:8265 "
-                                "--working-dir . -- python hello.py", timeout=2400)
+                                "--working-dir job -- python hello.py", timeout=2400)
         record.evidence("job.txt", done.stdout + done.stderr)
         found = re.search(r"\('([^']+)', \[0\]\)", done.stdout)
         record.check("hello.py prints a host name and [0]", done.returncode == 0 and found is not None, done.stdout[-300:])

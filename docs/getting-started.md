@@ -111,7 +111,7 @@ In a second terminal, activate the venv and run the `export` line that `dashboar
 export RAY_AUTH_MODE=token RAY_AUTH_TOKEN_PATH=/home/you/.ray-vast/gpu-24gb/token
 ```
 
-Write `hello.py`:
+Make a directory `job` for your code. Write `job/hello.py`:
 
 ```python
 import ray
@@ -130,8 +130,12 @@ print(ray.cluster_resources())
 Submit it:
 
 ```bash
-ray job submit --address http://127.0.0.1:8265 --working-dir . -- python hello.py
+ray job submit --address http://127.0.0.1:8265 --working-dir job -- python hello.py
 ```
+
+!!! warning
+    Ray sends every file of the `--working-dir` directory to the head and the workers, also `.env`. The vast host can read these files.
+    Use a directory that holds only your code. Do not use the directory with your `.env`.
 
 The autoscaler rents a GPU worker on vast.ai. This takes 1 to several minutes. Then the job prints the host name and the GPU ID.
 

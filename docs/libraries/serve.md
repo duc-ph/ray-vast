@@ -12,7 +12,7 @@ Model serving with replicas, handles and HTTP.
 Deploy the app with a job. Read [Submit jobs](jobs.md). The script calls `serve.run(app, route_prefix="/")`. The app stays up after the job ends.
 
 ```bash
-ray job submit --working-dir . -- python serve_app.py
+ray job submit --working-dir job -- python serve_app.py
 ```
 
 To call the app over HTTP, open an SSH tunnel to port 8000 of the head in another terminal. Use the SSH key that `up` made: `~/.ray-vast/<cluster_name>/ssh_key.pem`. `ray-vast up` prints the head IP.
