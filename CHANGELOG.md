@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
 
 - ray-vast is now tested with Ray 2.61, and no longer with Ray 2.59. The example files use the Ray 2.61 image. Install the same Ray on your laptop: `pip install "ray[default]==2.61.*"`.
 - `provider.metrics: true` works with Ray 2.61.
