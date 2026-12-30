@@ -10,6 +10,24 @@ pip install -e '.[test]'
 
 Run all commands in this file from the repository root.
 
+## Pull requests
+
+GitHub Actions runs these checks on each pull request and on each push to `main` (`.github/workflows/tests.yml`):
+
+- The fast tests on Python 3.10, 3.11, 3.12 and 3.13 with the newest Ray for that Python version, and on Python 3.11 with Ray 2.59.
+- The slow worker tests on one Python version: `pytest -m "not live" tests/test_worker_bootstrap.py`. They need no Docker.
+- Ruff.
+
+The checks use no secrets. They do not run the other slow tests or the live tests.
+
+Run ruff before you push. The `test` extra installs the version that the check uses:
+
+```
+ruff check .
+```
+
+To change the ruff version, change the pin in the `test` extra of `pyproject.toml`. There is no other pin.
+
 ## Tests
 
 The tests are in `tests/`. A test file is named for the part that it tests, for example `tests/test_provider.py`.
@@ -63,6 +81,17 @@ Each test writes `test-results/<UTC date>/<test name>/result.json` and its evide
 To debug, add `--keep-cluster`. The run keeps its clusters (it prints a `KEPT CLUSTER` line for each), and the next run with the option uses them again. Do the final run without the option: it ends the kept clusters and makes fresh ones.
 
 The release check (`tests/live/test_release.py`) runs the getting-started tutorial with ray-vast from PyPI. It runs only when you set `RAYVAST_LIVE_RELEASE=<version>`.
+
+### Before a release
+
+A maintainer does these steps for each release, from a machine with Docker and the AWS and vast.ai credentials:
+
+1. Run the slow tests: `pytest -m slow -n 8`.
+2. Run the live tests: `pytest -m live tests/live -n 10`, and `pytest -m live tests --ignore tests/live`.
+3. Upload the release to PyPI.
+4. Run the release check: `RAYVAST_LIVE_RELEASE=<version> pytest -m live tests/live/test_release.py`.
+
+Do steps 1 to 3 on the same commit. GitHub Actions does not run these steps.
 
 ### Rules for slow tests
 

@@ -1,8 +1,10 @@
 """The port blocks of the fake worker world (tests/fakes/worker_world.py): test processes that run at the same time (the
 parallel live suite runs the bootstrap and the container tests together) must never get the same ports."""
 import itertools
+import os
 import subprocess
 import sys
+from pathlib import Path
 
 from fakes.worker_world import PORT_LOCKS, World
 
@@ -25,18 +27,14 @@ def test_worlds_that_exist_at_the_same_time_get_port_blocks_that_do_not_overlap(
 def test_a_stopped_world_gives_its_block_back(tmp_path):
     first = World(tmp_path / "a")
     first.start()
-    lock = PORT_LOCKS / f"{first.port_base}.lock"
-    taken = subprocess.run([sys.executable, "-c", LOCK_FREE, str(lock)], capture_output=True, text=True, check=False).stdout.strip()
+    inode = (PORT_LOCKS / f"{first.port_base}.lock").stat().st_ino
+
+    def held_by_this_process():
+        # Not "is the lock free": a test process that runs at the same time can take the block at once.
+        # A line is `<n>: FLOCK ADVISORY WRITE <pid> <major>:<minor>:<inode> 0 EOF`.
+        locks = [line.split() for line in Path("/proc/locks").read_text().splitlines()]
+        return any(lock[4] == str(os.getpid()) and lock[5].endswith(f":{inode}") for lock in locks if lock[1] == "FLOCK")
+
+    taken = held_by_this_process()
     first.stop()
-    free = subprocess.run([sys.executable, "-c", LOCK_FREE, str(lock)], capture_output=True, text=True, check=False).stdout.strip()
-    assert (taken, free) == ("False", "True")
-
-
-LOCK_FREE = """import fcntl, sys
-with open(sys.argv[1], "w") as f:
-    try:
-        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        print(True)
-    except BlockingIOError:
-        print(False)
-"""
+    assert (taken, held_by_this_process()) == (True, False)
