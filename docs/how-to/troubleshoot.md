@@ -176,6 +176,21 @@ What to do:
 1. Set `NCCL_P2P_DISABLE=1` in the job's `runtime_env` `env_vars`, and run the job again. NCCL then sends the data through host memory. This is slower, but it does not use the GPU-to-GPU link.
 2. Or run the job on another host. End the worker, and the autoscaler rents a new one.
 
+## A multi-GPU job fails with `peer access is not supported between these two devices`
+
+RLlib with 2 or more learners on one worker can fail at the first NCCL call with this error:
+
+```text
+Cuda failure 217 'peer access is not supported between these two devices'
+```
+
+In our tests with PyTorch 2.7.1 (NCCL 2.26.2), this happened on one host. PyTorch DDP failed there each time when each process could see only its own GPU. It worked when each process could see both GPUs. `NCCL_P2P_DISABLE=1` did not help.
+
+What to do:
+
+1. Set `NCCL_CUMEM_HOST_ENABLE=0` in the job's `runtime_env` `env_vars`, and run the job again. NCCL then allocates its host memory in another way. With this setting, PyTorch DDP worked on that host.
+2. Or run the job on another host. End the worker, and the autoscaler rents a new one.
+
 ## `ray job submit` fails with an authentication error
 
 Run the `export RAY_AUTH_MODE=token RAY_AUTH_TOKEN_PATH=...` line that `ray-vast dashboard` printed. Do it in the terminal where you run `ray job submit`.
