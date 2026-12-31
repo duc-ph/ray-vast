@@ -27,6 +27,7 @@ Every path that ends a candidate or worker, in the provider and in the head serv
 Unknown node IDs: `node_tags` returns `{}` (v2 then skips the node as unmanaged), `is_running` returns False.
 """
 import logging
+import os
 import secrets
 import threading
 import time
@@ -50,7 +51,7 @@ from . import state as cluster_state
 from .aws_sg import SecurityGroupRules, SgQuotaError, ec2_client_config
 from .config import PORT_A, PORT_B, PROVIDER_DEFAULTS, build_offer_query
 from .head_server import HeadServer
-from .state import BREAKER_FAILED_SLOTS, Candidate, ClusterState, Slot
+from .state import BREAKER_FAILED_SLOTS, EARLY_END_S, Candidate, ClusterState, Slot
 from .vast_api import IDENTITY_PORTS, VastClient, VastError, label, parse_image_login, redact, sweep
 
 log = logging.getLogger(__name__)
@@ -115,7 +116,8 @@ class VastNodeProvider(NodeProvider):
             self.state, self._end, ca_cert, ca_key, secrets_dir / "head.pem", secrets_dir / "head.key",
             read("token").decode().strip(),
             (package / "shim" / "librayvast_shim.so").read_bytes(), (package / "worker" / "bootstrap.py").read_bytes(),
-            self._head_ip, cfg["port_a"], cfg["port_b"], cluster_name, metrics=cfg["metrics"], clock=clock)
+            self._head_ip, cfg["port_a"], cfg["port_b"], cluster_name, metrics=cfg["metrics"],
+            routes_path=os.environ["RAYVAST_AGENT_ROUTES"], clock=clock)
         if start_threads:
             self.head_server.start()
             self._thread = threading.Thread(target=self._reconcile_loop, name="ray-vast-reconcile", daemon=True)
@@ -181,6 +183,7 @@ class VastNodeProvider(NodeProvider):
                                       f"in a row ended with no enrolled worker; no launches for {pause_left:.0f} s more",
                                       None)
         query = build_offer_query({"resources": {"GPU": 0, **resources}, "node_config": node_config}, node_type)
+        query["allocated_storage"] = node_config["disk_gb"]  # vast then puts the price of this disk into `dph_total`
         request_id = uuid.uuid4().hex
         with self.state.lock:
             slots = [Slot(self.state.new_slot_id(), node_type, dict(tags)) for _ in range(count)]
@@ -284,21 +287,31 @@ class VastNodeProvider(NodeProvider):
         """End a candidate or worker: block its host when `block_kind` is given, drop it and the slot that it fills
         from state, lower the IP ref count, destroy the instance, and remove the SG rule at 0. The one ending path for
         the provider and the head server. The block happens on every call (a check can fail after another
-        path ended the candidate); the rest only for the first caller for an instance. It never raises for a failed
-        destroy or a failed rule removal: its callers are the reconcile pass and the head server's request threads.
+        path ended the candidate); the rest only for the first caller for an instance. The kind "early end" is for a worker
+        that ends by itself: it blocks the host only at the second worker that ends within EARLY_END_S after its enrollment.
+        One can be bad luck, and the cause can be the user's image: then the good hosts must not run out. It never
+        raises for a failed destroy or a failed rule removal: its callers are the reconcile pass and the head server's
+        request threads.
         A free slot stays; the reconcile pass removes it and counts it for the rent-loop breaker. `unless_enrolled`: the
         caller decided on a candidate that was not enrolled; one that the head server enrolled since then stays."""
         instance_id = cand.instance_id
         with self.state.lock:
             if unless_enrolled and instance_id in self.state.enrolled:
                 return
-            if block_kind:
+            if block_kind and block_kind != "early end":
                 self.state.block(cand.machine_id, reason, block_kind, self._clock())
             if self.state.remove_candidate(instance_id) is None:
                 return
             for slot in [s for s in self.state.slots.values() if s.instance_id == instance_id]:
                 self.state.remove_slot(slot.id)
             remaining = self.state.ip_ref_remove(cand.public_ip) if cand.public_ip else None
+            now = self._clock()
+            if block_kind == "early end" and cand.enrolled_at is not None and now - cand.enrolled_at <= EARLY_END_S:
+                if cand.machine_id in self.state.early_end_hosts:
+                    self.state.block(cand.machine_id, reason, block_kind, now)
+                    log.warning("machine %s is skipped for 1 hour: at least 2 of its workers ended within %d min after enrollment",
+                                cand.machine_id, EARLY_END_S // 60)
+                self.state.early_end_hosts.add(cand.machine_id)
         log.warning("ending instance %s (machine %s, ip %s): %r", instance_id, cand.machine_id, cand.public_ip,
                     reason[:300])
         try:
@@ -361,16 +374,16 @@ class VastNodeProvider(NodeProvider):
                     # One listing can miss an instance (a partial answer, a label edited in the console). So the grace
                     # counts from the last listing that had it, not from the rental.
                     if now - (cand.last_seen_at or cand.rented_at) > MISSING_GRACE_S:
-                        end = {"reason": "instance is gone from vast"}
+                        end = {"reason": "instance is gone from vast", "block_kind": "early end"}
                 elif status in FAILED_STATUSES or str(instance.get("status_msg") or "").lower().startswith("error"):
                     status_msg = redact(str(instance.get("status_msg")), self._login_secrets)  # a failed pull can show the login
                     end = {"reason": f"instance status {status!r}: {status_msg[:100]}",
-                           "block_kind": None if enrolled else "network"}
+                           "block_kind": "early end" if enrolled else "network"}
                 elif cand.public_ip and vast_ip and vast_ip != cand.public_ip:
-                    end = {"reason": "public IP changed"}
+                    end = {"reason": "public IP changed", "block_kind": "early end"}
                 elif enrolled:
                     if now - (cand.last_heartbeat or cand.running_at or cand.rented_at) > HEARTBEAT_TIMEOUT_S:
-                        end = {"reason": "no heartbeat for 5 min"}
+                        end = {"reason": "no heartbeat for 5 min", "block_kind": "early end"}
                 elif status == "running" and vast_ip and cand.running_at is None:
                     # first time running: record the IP (never refreshed) and its ref count
                     cand.public_ip, cand.running_at = vast_ip, now
@@ -389,7 +402,8 @@ class VastNodeProvider(NodeProvider):
                 if end:
                     to_end.append((cand, end))
 
-        # 2. A rule for each new candidate IP. A full security group ends the candidate.
+        # 2. A rule for each new candidate IP. Without the rule, the candidate cannot reach the head, so it ends at once.
+        # Its host is not blocked: the fault is on the AWS side. boto has already tried again.
         for cand in newly_running:
             try:
                 with self._sg_lock:
@@ -401,8 +415,8 @@ class VastNodeProvider(NodeProvider):
                         self._sg.allow_ip(cand.public_ip)
             except SgQuotaError as e:
                 to_end.append((cand, {"reason": str(e)}))
-            except botocore.exceptions.ClientError as e:
-                log.error("SG rule for %s failed (the candidate will time out): %s", cand.public_ip, e)
+            except (botocore.exceptions.ClientError, botocore.exceptions.BotoCoreError) as e:
+                to_end.append((cand, {"reason": f"the security group rule failed: {e}"}))
         for cand, end in to_end:
             self._end(cand, **end)
             ended_ids.add(cand.instance_id)

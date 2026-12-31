@@ -24,6 +24,8 @@ def main(argv=None):
         if name == "up":
             sub.add_argument("--wheel", help="ray-vast wheel to install on the head, for development (default: in a source tree, build "
                                              "the wheel; else install this CLI's own version from PyPI)")
+        if name == "dashboard":
+            sub.add_argument("-p", "--port", type=int, default=8265, help="the local port of the dashboard (default: 8265)")
     args = parser.parse_args(argv)
     # Progress lines show at once also when stdout is a pipe or a file (there Python buffers whole blocks).
     sys.stdout.reconfigure(line_buffering=True)

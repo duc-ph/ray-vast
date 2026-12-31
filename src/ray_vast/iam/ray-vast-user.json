@@ -46,11 +46,17 @@
       "Effect": "Allow",
       "Action": "ec2:RunInstances",
       "Resource": [
-        "arn:aws:ec2:*::image/*",
         "arn:aws:ec2:*:*:subnet/*",
         "arn:aws:ec2:*:*:network-interface/*",
         "arn:aws:ec2:*:*:key-pair/ray-vast-*"
       ]
+    },
+    {
+      "Sid": "RunInstancesFromPublicImages",
+      "Effect": "Allow",
+      "Action": "ec2:RunInstances",
+      "Resource": "arn:aws:ec2:*::image/*",
+      "Condition": {"Bool": {"ec2:Public": "true"}}
     },
     {
       "Sid": "RunInstancesInRayVastGroups",

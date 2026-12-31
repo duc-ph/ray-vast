@@ -175,7 +175,7 @@ class Cluster:
 
     @property
     def head_yaml(self):
-        return f"/home/ubuntu/ray-vast-{self.name}/cluster.yaml"
+        return f"/home/ubuntu/ray-vast-{self.name}/config/cluster.yaml"
 
     def set_shape(self, shape, query=None):
         """Write the shape (and the offer query fields, `shaped_config`) into the head's YAML (atomic: a new file, then
@@ -223,8 +223,8 @@ class Cluster:
     # --- the dashboard tunnel and jobs -----------------------------------------------------------------------------
     @contextmanager
     def tunnel(self):
-        """A private SSH tunnel to the dashboard on a free local port (not `ray-vast dashboard`, which always uses 8265, so
-        two clusters can run at once). Yields the env for the Ray job CLI and the Python API."""
+        """A private SSH tunnel to the dashboard on a free local port (not the default port of `ray-vast dashboard`,
+        so two clusters can run at once). Yields the env for the Ray job CLI and the Python API."""
         port = free_port()
         token_file = self.state_dir / self.name / "suite_token"
         token_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

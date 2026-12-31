@@ -23,6 +23,13 @@ def test_scale_up_three_workers_with_k_2_runs_the_battery_then_idle_scale_down_t
     assert result["head_to_worker"] == [True] * 3 and result["worker_to_head"] == [True] * 3, result
     assert result["worker_to_worker"] == [True] * 3, result
     assert result["job_succeeded"], result
+    # The driver runs on a worker. The dashboard on the head reads its log, and the runtime envs in use, from the agents of the workers.
+    ray = ["exec", "-e", "RAY_ADDRESS=http://127.0.0.1:8265", HEAD, "ray"]
+    docker(*ray, "job", "submit", "--no-wait", "--submission-id", "on-a-worker", "--entrypoint-num-cpus", "1", "--runtime-env-json",
+           '{"env_vars": {"WHERE": "worker"}}', "--", "sh", "-c", "echo on-a-$WHERE; echo on-$RAY_CLOUD_INSTANCE_ID; sleep 20")
+    cluster.wait_for(lambda: "WHERE" in docker(*ray, "list", "runtime-envs", "--format=json").stdout, 20, "the runtime env of the job")
+    log = docker(*ray, "job", "logs", "--follow", "on-a-worker").stdout
+    assert "\non-a-worker\n" in log and "\non-head\n" not in log, log
     rentals, workers = cluster.fake.rentals, cluster.fake.live_ids()
     assert len(rentals) == 6 and len(workers) == 3, cluster.diagnostics()
     unused = [d[0] for d in cluster.fake.destroys if d[1] == "account"]

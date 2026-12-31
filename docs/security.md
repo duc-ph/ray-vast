@@ -15,12 +15,13 @@ Read this page before you run a cluster with private data or valuable credential
 | Threat | Protection |
 |---|---|
 | Someone on the internet or a co-tenant reads or changes Ray traffic | TLS on all Ray connections. |
-| Someone calls Ray, or runs a job | Every Ray call needs the token. The HTTP ports of the Ray agents listen on 127.0.0.1 only, and the head destroys a worker whose agent answers without the token. |
+| Someone calls Ray, or runs a job | Every Ray call needs the token. The HTTP agents of Ray listen on 127.0.0.1 only. The head reads the agents of a worker through TLS, and the worker accepts only the certificate of the head. The head destroys a worker whose agent answers without the token. |
 | Someone reads the rental request or the container log on vast | They hold no cluster secret. The request holds a one-time join token, and the [registry login](#the-registry-login-goes-to-every-host) of a private image. |
 | A stranger joins the cluster | The head accepts only an instance that it rented, from the IP of that instance, with its join token, once. |
 | A fake head sends code to a worker | The worker checks the SHA-256 of the code and of the CA. |
 | A co-tenant attacks the container network | The head refuses a host whose container has `NET_RAW` or `NET_ADMIN`, or shares its network namespace. |
 | An attack from the internet on the head | The security groups let in SSH from your IP, and TCP from the worker IPs. The dashboard, Prometheus and Grafana listen on 127.0.0.1 only. |
+| Another machine answers in place of the head | `up` makes the SSH host key of the head. Each SSH connection checks it. |
 | Someone steals the AWS credentials of the head | The role can only read EC2 and change the rules of ray-vast security groups. Read [The head role](reference/iam.md#the-head-role). |
 
 ## What a malicious vast host can do
@@ -39,9 +40,13 @@ Use credentials with minimal rights for your jobs.
 
 ## Known risks
 
+### An image or a cluster YAML from somebody else is code that you trust
+
+The head runs `provider.image` next to your vast key. The cluster YAML chooses this image, and the hosts that you rent. Read both before `up`.
+
 ### A task can read the head credentials
 
-`CPU: 0` on the head does not stop a task with `num_cpus=0`. The driver of each job also runs on the head.
+`CPU: 0` on the head does not stop a task with `num_cpus=0`. By default, the driver of a job also runs on the head.
 This code can read the vast key, the CA key, the cluster token and the registry login. Run only code that you trust.
 
 ### Full vast account key on the head
@@ -60,6 +65,10 @@ If you think that the key leaked, replace it in the vast console.
 The security groups let each worker IP connect to all TCP ports of the head, also SSH. Other renters on the same host use the same IP.
 The SSH key, TLS and the token protect these ports. There is one exception: with [`provider.metrics: true`](reference/configuration.md#providermetrics), the Ray metrics ports (6382, 44217, 44227) have no authentication.
 
+### A host keeps its access until `down`
+
+A host that was a worker knows the cluster token and has a valid node key, also after its worker ends. If you suspect a host, run `ray-vast down` and `ray-vast up`. The new cluster has new keys and a new token.
+
 ### Worker ports are open to the internet
 
 vast has no firewall. All mapped ports of a worker (at most 64) are open on the public IP of the host.
@@ -70,6 +79,7 @@ A flood of traffic can stop single workers.
 The metrics port of each worker has no TLS. With Ray 2.61, it needs the cluster token by default. With an older Ray, it is always open. Do not read it over the internet, because your request would show the token.
 
 With `provider.metrics: true`, the port has no authentication, so that Prometheus does not send the token over the internet. Anyone on the internet can read the port. It shows the use of CPU, GPU, memory and disk, and the names of your tasks and actors. It holds no key and no token.
+It also shows the metrics that your code makes with `ray.util.metrics`. Do not put private data in their names or tags.
 
 Prometheus on the head reads these ports. Then these risks also apply:
 
@@ -96,6 +106,18 @@ Your vast key, each of your vast instances, and the host of the candidate can re
 ### A task can destroy its worker
 
 A task can read the vast key of its own instance (`CONTAINER_API_KEY`). The key can destroy this instance.
+
+### `breakpoint()` opens a port without a login
+
+If the image has `debugpy`, a `breakpoint()` in a task opens a debugger port that needs no login. Do not leave a `breakpoint()` in your code.
+
+### Ray sends usage statistics
+
+Ray sends usage statistics to the Ray project by default. To turn this off, add this line to the Dockerfile of [your own image](how-to/node-types.md#your-own-image):
+
+```dockerfile
+ENV RAY_USAGE_STATS_ENABLED=0
+```
 
 ### vast puts your SSH keys in each container
 

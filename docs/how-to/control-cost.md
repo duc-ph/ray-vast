@@ -5,6 +5,7 @@ You pay vast for the workers and AWS for the head.
 ## Set a budget
 
 `provider.max_dollars_per_hour` limits the hourly price (`dph_total`) of all workers and candidates together. The provider does not rent above it.
+`dph_total` includes the disk of `disk_gb`.
 A candidate is an instance that is rented but not yet a worker.
 
 ```yaml

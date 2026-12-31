@@ -85,7 +85,8 @@ def head_files(tmp_path_factory):
 
 
 @pytest.fixture
-def env(tmp_path, head_files):
+def env(tmp_path, head_files, monkeypatch):
+    monkeypatch.setenv("RAYVAST_AGENT_ROUTES", str(tmp_path / "agent_routes"))
     secrets = tmp_path / "secrets"
     shutil.copytree(head_files, secrets)
     (secrets / "vast_api_key").write_text("vast-key\n")

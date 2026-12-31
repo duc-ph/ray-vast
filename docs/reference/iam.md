@@ -45,6 +45,7 @@ If the output says `EntityAlreadyExists`, the policy exists already.
 The policy `ray-vast-user` gives a user only what `ray-vast` needs:
 
 - EC2: make, change and delete only resources with the tag `ray-vast-cluster`.
+- EC2: start instances only from public images, in any subnet of the account.
 - IAM: make and delete only roles and instance profiles with names `ray-vast-*`, and roles only with the boundary `ray-vast-head-boundary`.
 
 Do not add `iam:CreatePolicy` to this user. A user that can create policies can also create an admin policy.

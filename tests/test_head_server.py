@@ -2,6 +2,7 @@ import http.client
 import logging
 import socket
 import ssl
+import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
@@ -9,7 +10,7 @@ import pytest
 import requests
 
 from fakes.worker_world import reserve_ports
-from ray_vast import pki
+from ray_vast import head_server, pki
 from ray_vast.head_server import HeadServer
 from ray_vast.state import Candidate, ClusterState, Slot
 
@@ -30,7 +31,7 @@ def running(tmp_path_factory):
     # The ports come from a port block of the fake worker world, so a bootstrap test in another process never gets them.
     port_a, port_lock = reserve_ports(67)
     server = HeadServer(None, None, ca_cert, ca_key, tmp / "head.pem", tmp / "head.key", TOKEN, b"SHIM", b"print('boot')", "127.0.0.1",
-                        port_a, port_a + 1, "c1", metrics=True)
+                        port_a, port_a + 1, "c1", metrics=True, routes_path=tmp / "agent_routes")
     server.start()
     socks = []  # 64 local listening sockets that stand in for the identity ports on the public IP
     for _ in range(64):
@@ -88,6 +89,8 @@ def test_a_good_enrollment_gives_the_files_and_the_cert_opens_port_b(env):
                       "metrics": True, "num_cpus": 8}  # the node type's declared CPU, not the container's 7.68 cores
     slot = env.state.slots["slot-1"]
     assert (slot.status, slot.instance_id, env.state.enrolled, env.ended) == ("setting-up", 11, {11}, [])
+    routes = [f"127.0.0.1 {env.ports['70004']}", f"127.0.0.1 {env.ports['70005']}"]  # the two agents, before the worker starts Ray
+    assert (env.tmp / "agent_routes").read_text().splitlines()[1:] == sorted(routes)
     (env.tmp / "node.pem").write_text(cert_pem)
     (env.tmp / "node.key").write_text(key_pem)
     beat = requests.post(f"{env.url_b}/heartbeat", json={"instance_id": 11}, verify=env.ca_file, timeout=30,
@@ -315,13 +318,58 @@ def test_stalled_client_does_not_block_the_server(env):
         assert requests.get(f"{env.url_a}/ca.pem", verify=env.ca_file, timeout=5).status_code == 200
 
 
+def test_a_flood_from_one_ip_holds_at_most_32_connections_and_none_after_the_deadline(env, monkeypatch):
+    """Without the limits, one host takes all file descriptors of the head, and then every worker loses its heartbeat."""
+    monkeypatch.setattr(head_server, "CONNECTION_TIMEOUT_S", 3)
+    ctx = ssl.create_default_context(cafile=env.ca_file)
+
+    def get_ca(source_ip):
+        conn = http.client.HTTPSConnection("127.0.0.1", env.server.port_a, context=ctx, timeout=5, source_address=(source_ip, 0))
+        try:
+            conn.request("GET", "/ca.pem")
+            return conn.getresponse().status
+        except OSError:
+            return "refused"
+        finally:
+            conn.close()
+
+    def is_open(sock):
+        try:
+            sock.sendall(b"a")  # one byte at a time: no single read of the server times out
+            sock.setblocking(False)
+            return sock.recv(1) != b""
+        except (BlockingIOError, ssl.SSLWantReadError):
+            return True
+        except OSError:
+            return False
+        finally:
+            sock.settimeout(5)
+
+    held = [socket.create_connection(("127.0.0.1", env.server.port_a), timeout=5) for _ in range(16)]  # no TLS handshake
+    try:
+        for _ in range(16):
+            held.append(ctx.wrap_socket(socket.create_connection(("127.0.0.1", env.server.port_a), timeout=5), server_hostname="127.0.0.1"))
+            held[-1].sendall(b"POST /report HTTP/1.1\r\nX: ")
+        assert (get_ca("127.0.0.1"), get_ca("127.0.0.2")) == ("refused", 200)
+        assert all(is_open(s) for s in held[16:])
+        end = time.monotonic() + 10
+        while sum(is_open(s) for s in held[16:]) or get_ca("127.0.0.1") != 200:
+            assert time.monotonic() < end, "a connection is still open long after its deadline"
+            time.sleep(0.2)
+        # The 16 without a handshake are closed too: all 32 places are free again.
+        assert all(s.recv(1) == b"" for s in held[:16])
+    finally:
+        for s in held:
+            s.close()
+
+
 def test_only_a_token_check_that_did_not_pass_ends_the_worker(env, post):
     assert post("/report", kind="token_check", ok=True, reason="").status_code == 200
     assert post("/report", kind="destroy", ok=False, reason="x").status_code == 200  # the worker destroys itself
     assert env.ended == []
     for body in ({"ok": False, "reason": "bad"}, {}):
         assert post("/report", kind="token_check", **body).status_code == 200
-    assert env.ended == [(11, None)] * 2
+    assert env.ended == [(11, "early end")] * 2
 
 
 @pytest.mark.parametrize("port", ["A", "B"])

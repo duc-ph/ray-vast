@@ -344,7 +344,7 @@ def test_head_only_life_cycle(record, aws_only):
     shm = aws_only.ssh("sudo docker exec ray-vast-head df -k /dev/shm | tail -1; grep MemTotal /proc/meminfo")
     shm_kb, mem_kb = int(shm.split()[1]), int(re.search(r"MemTotal:\s+(\d+)", shm).group(1))
     record.check("head /dev/shm = 0.33 x RAM", abs(shm_kb / mem_kb - 0.33) < 0.02, round(shm_kb / mem_kb, 3))
-    head_yaml = yaml.safe_load(aws_only.ssh(f"cat /home/ubuntu/ray-vast-{aws_only.name}/cluster.yaml"))
+    head_yaml = yaml.safe_load(aws_only.ssh(f"cat {aws_only.head_yaml}"))
     record.check("the head YAML has the measured image_size_gb", isinstance(head_yaml["provider"].get("image_size_gb"), int),
          head_yaml["provider"].get("image_size_gb"))
 

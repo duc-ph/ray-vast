@@ -88,6 +88,7 @@ def test_create_rents_candidates_and_returns_slots_without_waiting(env, caplog):
     assert create(p) == worker_nodes(p) and len(worker_nodes(p)) == 1
     assert env.vast.last_query["num_gpus"] == {"eq": 1} and env.vast.last_query["direct_port_count"] == {"gte": 14}  # 10 + CPU 4
     first, second = env.vast.requests  # candidate_factor 2 x count 1
+    assert env.vast.last_query["allocated_storage"] == 40  # without it, the prices of the offers (the budget) are for about 8 GB
     assert first["label"] == LABEL and first["disk_gb"] == 40 and first["image"] == "img:1" and first["image_login"] is None
     assert first["args"][:2] == ["sh", "-c"] and "bootstrap" in first["args"][2]
     assert first["env"]["RAYVAST_HEAD_IP"] == "198.51.100.9" and first["env"]["RAYVAST_CLUSTER"] == "c1"
@@ -232,24 +233,26 @@ def test_running_candidate_gets_ip_and_sg_rule(env, one):
     assert instance_ids(env) == [] and env.rules() == []
 
 
-@pytest.mark.parametrize("code, ended_at_once", [("RulesPerSecurityGroupLimitExceeded", True), ("RequestLimitExceeded", False)])
-def test_a_candidate_without_a_rule_is_ended_and_the_others_stay(env, monkeypatch, code, ended_at_once):
+@pytest.mark.parametrize("error", [
+    botocore.exceptions.ClientError({"Error": {"Code": "RulesPerSecurityGroupLimitExceeded", "Message": "x"}}, "op"),
+    botocore.exceptions.ClientError({"Error": {"Code": "RequestLimitExceeded", "Message": "x"}}, "op"),
+    botocore.exceptions.ReadTimeoutError(endpoint_url="https://ec2.us-west-2.amazonaws.com"),
+], ids=["group full", "AWS refuses", "AWS timeout"])
+def test_a_candidate_without_a_rule_is_ended_with_no_block_and_the_others_stay(env, monkeypatch, error):
     env.vast.offers = [offer(1, 11), offer(2, 12)]
     p = env.make(candidate_factor=1)
     create(p), create(p)
     env.vast.run(102, "198.51.100.56")
-    p.reconcile_once()  # healthy; now AWS refuses the next rule
+    p.reconcile_once()  # healthy; now AWS fails for the next rule
     enroll(p, 102)
 
-    def refuse(**kwargs):
-        raise botocore.exceptions.ClientError({"Error": {"Code": code, "Message": "x"}}, "op")
-    monkeypatch.setattr(env.ec2, "authorize_security_group_ingress", refuse)
+    def fail(**kwargs):
+        raise error
+    monkeypatch.setattr(env.ec2, "authorize_security_group_ingress", fail)
     env.vast.run(101, "198.51.100.55")
     p.reconcile_once()
-    assert (instance_ids(env) == [102]) == ended_at_once
-    env.clock.now += 61  # the enrollment limit
-    p.reconcile_once()
     assert instance_ids(env) == [102] and p.state.ip_refs == {"198.51.100.56": 1}
+    assert not p.state.is_blocked(11, env.clock())  # the fault is on the AWS side, not on the host
 
 
 @pytest.mark.parametrize("image_size_gb, limit", [(10, 300), (50, 800), (100, 900), (None, 900)])
@@ -717,3 +720,58 @@ def test_an_enrollment_resets_the_failure_count(env, identity_listeners):
     assert head_enroll(env, p, iid, identity_listeners)[0] == 200
     fail_two_slots()
     assert len(create(p)) == 1  # 2 failures since the enrollment: no stop
+
+
+# ---- a host whose workers end soon after enrollment ----
+
+def end_worker(env, p, iid, way):
+    """End the worker `iid` in one of the ways that the provider or the head server can see."""
+    if way == "terminated by Ray":
+        p.terminate_node(next(s.id for s in p.state.slots.values() if s.instance_id == iid))
+    elif way == "token check":
+        peer_cert = {"subjectAltName": (("IP Address", "127.0.0.1"), ("URI", f"rayvast:instance/{iid}"))}
+        p.head_server.worker_request("/report", {"instance_id": iid, "kind": "token_check", "ok": False, "reason": "x"}, peer_cert)
+    elif way == "exited":
+        env.vast.instances[iid]["actual_status"] = "exited"
+    elif way == "gone":
+        del env.vast.instances[iid]
+        env.clock.now += 61
+    elif way == "IP changed":
+        env.vast.instances[iid]["public_ipaddr"] = "203.0.113.77"
+    else:
+        env.clock.now += 301  # no heartbeat
+    p.reconcile_once()
+    assert iid not in p.state.candidates
+
+
+@pytest.mark.parametrize("way", ["token check", "exited", "gone", "IP changed", "no heartbeat"])
+def test_a_host_whose_workers_end_soon_after_enrollment_is_skipped_for_1_hour_after_the_second_one(
+        env, identity_listeners, caplog, way):
+    """Without this, the cheapest host can enroll and fail without end: each enrollment resets the rent-loop breaker."""
+    env.vast.offers = [offer(1, 11), offer(2, 12)]
+    p = env.make(candidate_factor=1)
+    for _ in range(2):
+        _, iid = running_candidate(env, p)
+        assert p.state.candidates[iid].machine_id == 11  # one early end can be bad luck
+        assert head_enroll(env, p, iid, identity_listeners)[0] == 200
+        end_worker(env, p, iid, way)
+    assert any("machine 11" in r.getMessage() and "skipped for 1 hour" in r.getMessage() for r in caplog.records)
+    env.clock.now += 3599
+    p.terminate_node(create(p)[0])
+    env.clock.now += 1
+    create(p)
+    assert rented_offers(env) == [1, 1, 2, 1]
+
+
+@pytest.mark.parametrize("way, minutes", [("terminated by Ray", 0), ("exited", 11)])
+def test_a_worker_that_ray_ends_or_that_ran_longer_than_10_min_does_not_count_against_its_host(
+        env, identity_listeners, way, minutes):
+    env.vast.offers = [offer(1, 11), offer(2, 12)]
+    p = env.make(candidate_factor=1)
+    for _ in range(3):
+        _, iid = running_candidate(env, p)
+        assert head_enroll(env, p, iid, identity_listeners)[0] == 200
+        env.clock.now += 60 * minutes
+        p.state.candidates[iid].last_heartbeat = env.clock()
+        end_worker(env, p, iid, way)
+    assert rented_offers(env) == [1, 1, 1]

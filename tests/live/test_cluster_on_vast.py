@@ -12,7 +12,7 @@ import time
 import boto3
 import pytest
 
-from cluster import ADMIN_PROFILE, JOBS
+from cluster import ADMIN_PROFILE, BIN, JOBS
 from libraries_setup import expected_limits, host_facts
 from livejob import workdir
 from liverun import wait_until
@@ -110,7 +110,9 @@ def test_scale_up_over_two_node_types_then_idle_scale_down(record, lifecycle, se
     record.data("rented", len(rented))
     record.data("peak_dph", round(peak, 3))
     record.data("enroll_s_from_first_running_sample", enroll_s)
-    record.check("rentals <= candidate_factor x slots (8)", 4 <= len(rented) <= 8, len(rented))
+    # Ray asks for one more slot when both candidates of a slot fail.
+    slots = sum(int(n) for n in re.findall(r"create (\d+) x gpu-[ab]: rented", "\n".join(lines)))
+    record.check("rentals <= candidate_factor (2) x slots", 4 <= len(rented) <= 2 * slots, (len(rented), slots))
     record.check("peak $/h below max_dollars_per_hour (3.0)", peak <= 3.0, round(peak, 3))
     # A candidate that does not enroll 1 min after the provider sees it `running` is ended. This suite's
     # own 10 s samples of vast differ from the provider's by up to 15 s either way: -15 to 75 s.
@@ -172,13 +174,30 @@ def test_network_battery_and_no_token_on_the_wire(record, lifecycle, session_env
         record.check(f"{cid}: agent port answers 401 without the token", n["agent_http_no_token"] == 401, n["agent_http_no_token"])
         record.check(f"{cid}: runtime-env port answers 401 without the token", n["runtime_env_no_token"] == 401, n["runtime_env_no_token"])
         for port in ("dashboard_agent_listen_port", "runtime_env_agent_port"):
-            record.check(f"{cid}: {port} listens on 127.0.0.1 only", n["listen"].get(port) == ["127.0.0.1"], n["listen"].get(port))
+            # Ray's agent on 127.0.0.1, and the relay of the bootstrap on the interface
+            listen = n["listen"].get(port) or []
+            record.check(f"{cid}: {port} listens on 127.0.0.1 and on the private IP", len(listen) == 2 and "127.0.0.1" in listen and
+                         "0.0.0.0" not in listen, listen)
+            url = f"http://{n['ip']}:{n['agent_ports'].get(port)}/"
+            code = subprocess.run(["curl", "-s", "-m", "15", "-o", "/dev/null", "-w", "%{http_code}", url], capture_output=True, text=True,
+                                  timeout=30, check=False).stdout
+            record.check(f"{cid}: {port} gives a stranger no HTTP answer", code == "000", code)
     ips = sorted({n["ip"] for n in nodes})
     secrets_dir = f"/home/ubuntu/ray-vast-{lifecycle.name}/secrets"
     lifecycle.ssh("sudo rm -f /tmp/rv_cap.pcap; (sudo timeout 600 tcpdump -i ens5 -w /tmp/rv_cap.pcap not port 22 >/dev/null 2>&1 &)")
     battery = lifecycle.job(session_env, ["python", "network_battery.py", ips[0], ips[1]], record.dir, name="battery",
                             working_dir=workdir(JOBS / "network_battery.py"), timeout=1800)
+    ray = [str(BIN / "ray")]
+    # The head has 0 CPUs, and the hold job has all the GPUs: a driver that needs 1 CPU runs on a worker.
+    on_worker = subprocess.run([*ray, "job", "submit", "--entrypoint-num-cpus", "1", "--", "nvidia-smi", "-L"], env=session_env,
+                               capture_output=True, text=True, timeout=600, check=False)
+    envs = lifecycle.job(session_env, ["python", "runtime_envs.py"], record.dir, name="runtime_envs", timeout=300,
+                         working_dir=workdir(JOBS / "runtime_envs.py"), runtime_env={"env_vars": {"RV_LISTED": "1"}}, prefix="RUNTIME_ENVS_JSON")
     lifecycle.ssh("sudo pkill -INT tcpdump; sleep 3", check=False)
+    record.evidence("job_on_a_worker.txt", on_worker.stdout + on_worker.stderr)
+    record.check("`ray job submit --entrypoint-num-cpus 1` shows the log of a driver on a worker", on_worker.returncode == 0 and
+                 "\nGPU 0: " in on_worker.stdout, on_worker.stdout[-300:])
+    record.check("the dashboard reads the runtime envs of the workers", (envs.data or {}).get("on_workers", 0) >= 1, envs.data)
     hits = lifecycle.ssh(f"sudo grep -c -a -F -f {secrets_dir}/token /tmp/rv_cap.pcap; ls -l /tmp/rv_cap.pcap", check=False)
     lifecycle.ssh("sudo rm -f /tmp/rv_cap.pcap", check=False)
     record.evidence("token_in_capture.txt", hits)

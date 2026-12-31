@@ -1,6 +1,6 @@
 # Submit jobs
 
-You send work to a ray-vast cluster with Ray Jobs. The driver of the job runs on the head. Its tasks and actors run on the workers.
+You send work to a ray-vast cluster with Ray Jobs. The driver of the job runs on the head, or on a worker if you use `--entrypoint-num-gpus` or `--entrypoint-num-cpus`. Its tasks and actors run on the workers.
 
 ## Run it
 

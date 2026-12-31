@@ -168,6 +168,6 @@ Price:
 
 | Field | Type | Meaning |
 |---|---|---|
-| `dph_total` | number | Price of the instance, in $/hour. The provider rents the cheapest offers first. |
+| `dph_total` | number | Price of the instance, in $/hour. The provider adds the price of `disk_gb` and rents the cheapest offers first. A filter on this field compares the price without the disk. |
 | `dlperf_per_dphtotal` | number | `dlperf` for each $/hour. |
 | `storage_cost` | number | Disk price, in $/GB/month. |

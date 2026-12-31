@@ -58,6 +58,8 @@ ray-vast attach cluster.yaml
 sudo docker exec ray-vast-head ray status
 ```
 
+`attach` uses the agent forwarding and X11 forwarding settings of your SSH config. The other commands turn both off.
+
 ## `ray-vast dashboard`
 
 ```bash
@@ -66,6 +68,8 @@ ray-vast dashboard cluster.yaml
 
 `dashboard` saves the cluster token to `~/.ray-vast/<cluster_name>/token` and prints the `export` line that `ray job submit` needs.
 Then it opens the tunnel to http://127.0.0.1:8265. The browser asks for the token. Ctrl-C closes the tunnel.
+
+`-p PORT` or `--port PORT` uses another port on your laptop. `dashboard` stops with an error if the port is in use.
 
 With `provider.metrics: true`, the tunnel also uses port 3000 on your laptop, for the charts.
 
@@ -77,7 +81,7 @@ ray-vast keeps these files on your laptop, in `~/.ray-vast/`. `down` deletes the
 |---|---|
 | `<cluster_name>.json` | The region, and the IDs of the AWS resources. |
 | `<cluster_name>/ssh_key.pem` | The private SSH key of the head. `attach` and `dashboard` need it, so run them on the machine that ran `up`. |
-| `<cluster_name>.known_hosts` | The SSH host keys of the head. |
+| `<cluster_name>.known_hosts` | The SSH host key of the head. `up` makes it, and `attach` and `dashboard` accept no other key. |
 | `<cluster_name>/token` | The cluster token. |
 
 ## Environment variables and `.env`
