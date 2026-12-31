@@ -110,7 +110,9 @@ def test_scale_up_over_two_node_types_then_idle_scale_down(record, lifecycle, se
     record.data("rented", len(rented))
     record.data("peak_dph", round(peak, 3))
     record.data("enroll_s_from_first_running_sample", enroll_s)
-    record.check("rentals <= candidate_factor x slots (8)", 4 <= len(rented) <= 8, len(rented))
+    # Ray asks for one more slot when both candidates of a slot fail.
+    slots = sum(int(n) for n in re.findall(r"create (\d+) x gpu-[ab]: rented", "\n".join(lines)))
+    record.check("rentals <= candidate_factor (2) x slots", 4 <= len(rented) <= 2 * slots, (len(rented), slots))
     record.check("peak $/h below max_dollars_per_hour (3.0)", peak <= 3.0, round(peak, 3))
     # A candidate that does not enroll 1 min after the provider sees it `running` is ended. This suite's
     # own 10 s samples of vast differ from the provider's by up to 15 s either way: -15 to 75 s.
@@ -186,13 +188,14 @@ def test_network_battery_and_no_token_on_the_wire(record, lifecycle, session_env
     battery = lifecycle.job(session_env, ["python", "network_battery.py", ips[0], ips[1]], record.dir, name="battery",
                             working_dir=workdir(JOBS / "network_battery.py"), timeout=1800)
     ray = [str(BIN / "ray")]
-    on_worker = subprocess.run([*ray, "job", "submit", "--entrypoint-num-gpus", "1", "--", "nvidia-smi", "-L"], env=session_env,
+    # The head has 0 CPUs, and the hold job has all the GPUs: a driver that needs 1 CPU runs on a worker.
+    on_worker = subprocess.run([*ray, "job", "submit", "--entrypoint-num-cpus", "1", "--", "nvidia-smi", "-L"], env=session_env,
                                capture_output=True, text=True, timeout=600, check=False)
     envs = lifecycle.job(session_env, ["python", "runtime_envs.py"], record.dir, name="runtime_envs", timeout=300,
                          working_dir=workdir(JOBS / "runtime_envs.py"), runtime_env={"env_vars": {"RV_LISTED": "1"}}, prefix="RUNTIME_ENVS_JSON")
     lifecycle.ssh("sudo pkill -INT tcpdump; sleep 3", check=False)
     record.evidence("job_on_a_worker.txt", on_worker.stdout + on_worker.stderr)
-    record.check("`ray job submit --entrypoint-num-gpus 1` shows the log of a driver on a worker", on_worker.returncode == 0 and
+    record.check("`ray job submit --entrypoint-num-cpus 1` shows the log of a driver on a worker", on_worker.returncode == 0 and
                  "\nGPU 0: " in on_worker.stdout, on_worker.stdout[-300:])
     record.check("`ray list runtime-envs` reads the workers", (envs.data or {}).get("on_workers", 0) >= 1, envs.data)
     hits = lifecycle.ssh(f"sudo grep -c -a -F -f {secrets_dir}/token /tmp/rv_cap.pcap; ls -l /tmp/rv_cap.pcap", check=False)

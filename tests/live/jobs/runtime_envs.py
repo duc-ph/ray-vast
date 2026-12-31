@@ -1,5 +1,5 @@
-# `ray list runtime-envs` on the head, while a GPU task on a worker uses the runtime env of this job (env var RV_LISTED). Ray lists
-# an env only while something uses it. Result line: `RUNTIME_ENVS_JSON {"on_workers": <count>}`.
+# `ray list runtime-envs` on the head, while a task uses the runtime env of this job (env var RV_LISTED). The head has 0 CPUs, so the
+# task runs on a worker. Ray lists an env only while something uses it. Result line: `RUNTIME_ENVS_JSON {"on_workers": <count>}`.
 import json
 import subprocess
 import time
@@ -7,7 +7,7 @@ import time
 import ray
 
 ray.init()
-task = ray.remote(num_gpus=1)(lambda: time.sleep(30)).remote()
+task = ray.remote(num_cpus=1)(lambda: time.sleep(30)).remote()
 time.sleep(15)
 out = subprocess.check_output(["ray", "list", "runtime-envs", "--address", "http://127.0.0.1:8265", "--format=json"], text=True)
 envs = json.loads(out)
