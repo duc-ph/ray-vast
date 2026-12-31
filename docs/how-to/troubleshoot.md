@@ -151,6 +151,17 @@ Run the `export RAY_AUTH_MODE=token RAY_AUTH_TOKEN_PATH=...` line that `ray-vast
 
 - `up` lets in SSH from the public IP that your laptop has at that time. If your IP changes, SSH times out. Add a rule for your new IP to the security group `ray-vast-<cluster_name>-0` (TCP 22, your IP /32).
 - `attach` and `dashboard` need the SSH key that `up` made. Run them on the machine that ran `up`.
+- `Host key verification failed` means that the machine that answers does not have the host key that `up` made. It is probably not the head. Try from another network.
+
+## `ray-vast dashboard` cannot use the port
+
+`cannot use port 8265 on this machine (Address already in use)` means that another program uses the port, for example a local Ray or the dashboard of another cluster. Choose another port:
+
+```bash
+ray-vast dashboard cluster.yaml --port 8266
+```
+
+Use the same port in the `--address` of `ray job submit`.
 
 ## The dashboard shows no charts
 
@@ -165,6 +176,7 @@ After a failed `up`, run `ray-vast down cluster.yaml`. Then correct the cause an
 |---|---|
 | ``cluster <name> already exists; use `ray-vast down` first`` | A head with this cluster name, or `~/.ray-vast/<cluster_name>.json`, exists. Run `ray-vast down cluster.yaml`. |
 | `the head image build failed while installing ray-vast==<version> from PyPI` | Read the build output below the message. The version is not on PyPI, PyPI is not reachable, or the pull of `provider.image` failed. For a private image, read [Use a private image](node-types.md#use-a-private-image). |
+| `provider.<field> is not a field of the cluster YAML` | Remove the field. If the YAML is from somebody else, [do not trust it](../security.md#an-image-or-a-cluster-yaml-from-somebody-else-is-code-that-you-trust). |
 | `provider.image_login_env must be the name of an environment variable` | Put the name of the variable in the field, not the login. |
 | `provider.image_login_env: the variable that it names must be set` | The variable is empty, or its value does not have the form `-u <user> -p <token> <registry>`. An empty token means that the command that makes the token failed. |
 | `the login to the registry <registry> as the user <user> failed` | Often the token expired or is for another registry. Set the variable to a new login. |

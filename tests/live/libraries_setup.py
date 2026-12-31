@@ -3,7 +3,7 @@ parallel): gpu (2 GPU workers), gpu2 (one worker with 2 GPUs), big-a and big-b (
 the processes at once), few-ports (one worker on a host with 14 to 63 direct ports). `LibrariesCluster` owns what the
 tests of its host change: the cluster shape (which workers run) and the S3 access.
 
-How a test gets its hosts. The head's autoscaler reads `/home/ubuntu/ray-vast-<cluster>/cluster.yaml` again in each
+How a test gets its hosts. The head's autoscaler reads `/home/ubuntu/ray-vast-<cluster>/config/cluster.yaml` again in each
 loop (Ray: autoscaler/v2/autoscaler.py calls `FileConfigReader.refresh_cached_autoscaling_config()` before each
 reconcile, and node_provider.py takes the `node_config` of a launch from that config). `LibrariesCluster.set_shape()` writes
 min_workers = max_workers for every worker type there (`cluster.shaped_config`). So the autoscaler starts exactly the workers of a

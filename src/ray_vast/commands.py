@@ -16,6 +16,7 @@ import os
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,8 @@ from pathlib import Path
 import boto3
 import botocore.exceptions
 import yaml
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ed25519
 
 from . import __version__
 from . import config as config_module
@@ -41,8 +44,12 @@ TESTED_RAY_VERSIONS = ("2.61",)
 UBUNTU_OWNER = "099720109477"
 UBUNTU_AMI_NAME = "ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-amd64-server-*"
 SSH_USER = "ubuntu"
+# Not for `attach`: there the ssh config of the user decides, for example to use private git repositories from the head.
+NO_FORWARDING = ("-o", "ForwardAgent=no", "-o", "ForwardX11=no")
 CONTAINER = "ray-vast-head"
-PROMETHEUS_IMAGE, GRAFANA_IMAGE = "prom/prometheus:v3.17.0", "grafana/grafana:13.4.1"  # only for `provider.metrics: true`
+# Only for `provider.metrics: true`. Pinned by digest, because the owner of an image can move a tag.
+PROMETHEUS_IMAGE = "prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c"
+GRAFANA_IMAGE = "grafana/grafana:13.4.1@sha256:5733544633c2af3000acf7cb689848aaa9a87f8562d15e3f27b3f0f1341263a7"
 PROMETHEUS_URL, GRAFANA_URL = "http://127.0.0.1:9090", "http://127.0.0.1:3000"
 HEAD_PORTS = {  # fixed Ray ports on the head
     "node-manager-port": 6380, "object-manager-port": 6381, "metrics-export-port": 6382,
@@ -57,8 +64,7 @@ NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
 PROFILE_NOT_READY = "Invalid IAM Instance Profile"
 BOUNDARY_POLICY = "ray-vast-head-boundary"  # the permissions boundary of every head role, shared by all clusters
 BOUNDARY_DOCS = "https://duc-ph.github.io/ray-vast/reference/iam/#the-boundary-policy"
-USER_DATA = """#!/bin/bash
-set -e
+BOOT_SCRIPT = """set -e
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install -y docker.io
@@ -90,13 +96,13 @@ class Ssh:
     """`ssh` and `scp` as subprocesses. A fake with the same methods stands in for it in unit tests."""
 
     def __init__(self, key_file, known_hosts):
-        self._options = ["-i", str(key_file), "-o", "StrictHostKeyChecking=accept-new", "-o", f"UserKnownHostsFile={known_hosts}",
-                         "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15"]
+        self._options = ["-i", str(key_file), "-o", "IdentitiesOnly=yes", "-o", "StrictHostKeyChecking=yes",
+                         "-o", f"UserKnownHostsFile={known_hosts}", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15"]
 
     def run(self, ip, command, stdin=None, timeout=900):
         """Run `command` on the head and return its stdout. The command line must hold no secret; secrets go in `stdin`."""
         try:
-            done = subprocess.run(["ssh", *self._options, f"{SSH_USER}@{ip}", command], input=stdin, capture_output=True,
+            done = subprocess.run(["ssh", *self._options, *NO_FORWARDING, f"{SSH_USER}@{ip}", command], input=stdin, capture_output=True,
                                   text=True, timeout=timeout, check=False)
         except subprocess.TimeoutExpired:
             raise SshError(f"ssh {ip}: timed out after {timeout} s: {command[:120]}") from None
@@ -105,7 +111,7 @@ class Ssh:
         return done.stdout
 
     def copy(self, ip, local, remote):
-        done = subprocess.run(["scp", *self._options, str(local), f"{SSH_USER}@{ip}:{remote}"], capture_output=True,
+        done = subprocess.run(["scp", *self._options, *NO_FORWARDING, str(local), f"{SSH_USER}@{ip}:{remote}"], capture_output=True,
                               text=True, timeout=300, check=False)
         if done.returncode != 0:
             raise SshError(f"scp to {ip}: exit {done.returncode}\n{done.stderr[-600:]}")
@@ -161,6 +167,9 @@ def up(config_path, raw_config, session, ssh, *, wheel=None, vast_key, operator_
     except ValueError as e:  # a field check failed: a user error, so one line and no traceback
         raise CliError(f"{config_path}: {e}") from None
     cluster, provider = config["cluster_name"], config["provider"]
+    for field in ("vast_api_url", "port_a", "port_b"):  # for tests of the provider; the URL gets the full vast key
+        if field in provider:
+            raise CliError(f"{config_path}: provider.{field} is not a field of the cluster YAML")
     image_login = None
     if "image_login_env" in provider:  # the environment has the variables of `.env` too (`cli.main` loads it)
         image_login = os.environ.get(provider["image_login_env"], "").strip()
@@ -238,11 +247,23 @@ def up(config_path, raw_config, session, ssh, *, wheel=None, vast_key, operator_
     if not images:
         raise CliError("no Ubuntu 24.04 amd64 image found")
     ami = max(images, key=lambda i: i["CreationDate"])["ImageId"]
+    # The SSH host key of the head, so that the first connection, which carries the vast key, reaches the head and no other
+    # machine. Only the AWS account of the user and trusted code on the head can read the user data.
+    host_key = ed25519.Ed25519PrivateKey.generate()
+    host_public_key = host_key.public_key().public_bytes(serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH).decode()
+    user_data = "#cloud-config\n" + yaml.safe_dump({
+        "ssh_keys": {
+            "ed25519_private": host_key.private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.OpenSSH, serialization.NoEncryption()).decode(),
+            "ed25519_public": host_public_key},
+        "runcmd": [["bash", "-c", BOOT_SCRIPT]]})
+    # `*`: the file is only for this head, whose IP is not known yet and changes when EC2 stops and starts it.
+    (Path(state_dir) / f"{cluster}.known_hosts").write_text(f"* {host_public_key}\n")
     for attempt in range(12):  # a new instance profile can take several seconds to be usable
         try:
             launched = ec2.run_instances(
                 ImageId=ami, InstanceType=head_node_config["instance_type"], MinCount=1, MaxCount=1, KeyName=name,
-                SecurityGroupIds=group_ids, IamInstanceProfile={"Name": name}, UserData=USER_DATA,
+                SecurityGroupIds=group_ids, IamInstanceProfile={"Name": name}, UserData=user_data,
                 MetadataOptions={"HttpTokens": "required", "HttpEndpoint": "enabled"},
                 BlockDeviceMappings=[{"DeviceName": "/dev/sda1", "Ebs": {"VolumeSize": 60, "VolumeType": "gp3", "DeleteOnTermination": True}}],
                 TagSpecifications=[{"ResourceType": rt, "Tags": tags} for rt in ("instance", "volume")])
@@ -275,8 +296,8 @@ def up(config_path, raw_config, session, ssh, *, wheel=None, vast_key, operator_
     # 3. Derived image: provider.image + ray-vast (the wheel, or this CLI's own version from PyPI).
     # Read the Ray version and the shim path from it.
     work = f"/home/{SSH_USER}/{name}"
-    secrets, build, image_tag = f"{work}/secrets", f"{work}/build", f"{name}:head"
-    ssh.run(head_ip, f"mkdir -p -m 700 {secrets} {build}")
+    secrets, build, head_config_dir, image_tag = f"{work}/secrets", f"{work}/build", f"{work}/config", f"{name}:head"
+    ssh.run(head_ip, f"mkdir -p -m 700 {secrets} {build} {head_config_dir}")
     if wheel:
         ssh.copy(head_ip, wheel, f"{build}/{wheel.name}")
         dockerfile = DOCKERFILE.format(image=provider["image"], wheel=wheel.name)
@@ -323,7 +344,7 @@ def up(config_path, raw_config, session, ssh, *, wheel=None, vast_key, operator_
     if size_bytes.isdigit():
         head_provider["image_size_gb"] = -(-int(size_bytes) // 10**9)
     head_config = {**config, "provider": head_provider}
-    ssh.run(head_ip, f"cat > {work}/cluster.yaml", stdin=yaml.safe_dump(head_config))
+    ssh.run(head_ip, f"cat > {head_config_dir}/cluster.yaml", stdin=yaml.safe_dump(head_config))
     ssh.run(head_ip, f"umask 077 && cat > {secrets}/vast_api_key", stdin=vast_key)
     if image_login:  # the provider sends it to vast with each rental
         ssh.run(head_ip, f"umask 077 && cat > {secrets}/image_login", stdin=image_login)
@@ -339,7 +360,8 @@ def up(config_path, raw_config, session, ssh, *, wheel=None, vast_key, operator_
         "LD_PRELOAD": shim_path, "RAYVAST_PUBLIC_IP": head_ip, "RAYVAST_PRIVATE_IP": private_ip,
         "RAYVAST_LOCALHOST_PORTS": f"{JOB_PORT},{RUNTIME_ENV_PORT}", "RAYVAST_AGENT_ROUTES": "/tmp/rayvast_agent_routes",
     }
-    volumes = f"-v {work}:{work}"
+    # Not `work` itself: a job could then replace `tmp-ray` with a link to `/`, and the next start of Grafana would mount that.
+    volumes = f"-v {head_config_dir}:{head_config_dir}:ro -v {secrets}:{secrets}:ro"
     if provider["metrics"]:
         # Ray writes the list of the scrape targets and the Grafana settings into /tmp/ray, with absolute paths. So the other
         # containers mount the directory at the same path. Mode 1777: the user of the image can have any uid.
@@ -349,7 +371,7 @@ def up(config_path, raw_config, session, ssh, *, wheel=None, vast_key, operator_
         env.update(RAY_AUTH_SKIP_METRICS="1", RAY_PROMETHEUS_HOST=PROMETHEUS_URL, RAY_GRAFANA_HOST=GRAFANA_URL,
                    RAY_GRAFANA_IFRAME_HOST=GRAFANA_URL)  # the browser uses this one, through the tunnel of `ray-vast dashboard`
     ray_start = ["ray", "start", "--head", "--block", f"--node-ip-address={head_ip}", "--port=6379", "--num-cpus=0",
-                 "--dashboard-host=127.0.0.1", *(f"--{k}={v}" for k, v in HEAD_PORTS.items()), f"--autoscaling-config={work}/cluster.yaml"]
+                 "--dashboard-host=127.0.0.1", *(f"--{k}={v}" for k, v in HEAD_PORTS.items()), f"--autoscaling-config={head_config_dir}/cluster.yaml"]
     out("starting Ray on the head")
     ssh.run(head_ip, " ".join([
         f"sudo docker rm -f {CONTAINER} >/dev/null 2>&1;", "sudo docker run -d", f"--name {CONTAINER}", "--init",
@@ -541,10 +563,15 @@ def down(cluster, region, session, vast, state_dir, sleep=time.sleep, out=print)
     return left
 
 
-def dashboard(ssh, ip, state_dir, cluster, metrics=False, out=print):
+def dashboard(ssh, ip, state_dir, cluster, port=8265, metrics=False, out=print):
     """Copy the cluster token to `<state_dir>/<cluster>/token`, print the env line for the Ray CLI, open the tunnel.
     `metrics`: forward the port of Grafana too, because the browser loads the charts from there. When the port is in use on
-    the laptop, ssh prints a warning and opens the rest of the tunnel."""
+    the laptop, ssh prints a warning and opens the rest of the tunnel. A `port` in use is an error: the program there would
+    get the token."""
+    try:
+        socket.create_server(("127.0.0.1", port)).close()
+    except (OSError, OverflowError) as e:
+        raise CliError(f"cannot use port {port} on this machine ({getattr(e, 'strerror', None) or e}). Choose another port with `--port`") from None
     token = ssh.run(ip, f"cat /home/{SSH_USER}/ray-vast-{cluster}/secrets/token").strip()
     token_file = Path(state_dir) / cluster / "token"
     token_file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -554,10 +581,10 @@ def dashboard(ssh, ip, state_dir, cluster, metrics=False, out=print):
         f.write(token)
     out("for `ray job submit` set:")
     out(f"  export RAY_AUTH_MODE=token RAY_AUTH_TOKEN_PATH={shlex.quote(str(token_file))}")
-    out("dashboard at http://127.0.0.1:8265 (Ctrl-C to close the tunnel); use --address http://127.0.0.1:8265")
+    out(f"dashboard at http://127.0.0.1:{port} (Ctrl-C to close the tunnel); use --address http://127.0.0.1:{port}")
     out(f"the browser asks for a token; get it with: cat {shlex.quote(str(token_file))}")
     try:
-        return ssh.interactive(ip, "-N", "-L", "8265:127.0.0.1:8265", *(["-L", "3000:127.0.0.1:3000"] if metrics else []))
+        return ssh.interactive(ip, *NO_FORWARDING, "-N", "-L", f"{port}:127.0.0.1:8265", *(["-L", "3000:127.0.0.1:3000"] if metrics else []))
     except KeyboardInterrupt:  # Ctrl-C is the normal way to close the tunnel; subprocess.call has already killed ssh
         out("tunnel closed")
         return 0
@@ -584,7 +611,7 @@ def run(args):
         cluster = raw.get("cluster_name")
         if not cluster:
             raise CliError("the YAML needs cluster_name")
-        if not NAME_RE.match(cluster):
+        if not NAME_RE.fullmatch(cluster):
             raise CliError(f"cluster_name {cluster!r} must match {NAME_RE.pattern}")
         state_dir = Path.home() / ".ray-vast"
         state_dir.mkdir(exist_ok=True)
@@ -631,7 +658,7 @@ def run(args):
                                f"on the machine where it runs. Run attach and dashboard there.")
             if args.command == "attach":
                 return ssh.interactive(ip, "-t")
-            return dashboard(ssh, ip, state_dir, cluster, metrics=(raw.get("provider") or {}).get("metrics") is True)
+            return dashboard(ssh, ip, state_dir, cluster, args.port, metrics=(raw.get("provider") or {}).get("metrics") is True)
     except botocore.exceptions.ProfileNotFound as e:  # user errors: one line, no traceback
         print(f"ray-vast {args.command}: the AWS profile {e.kwargs.get('profile')!r} (AWS_PROFILE) does not exist", file=sys.stderr)
         return 1

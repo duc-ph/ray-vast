@@ -1,3 +1,4 @@
+import base64
 import functools
 import http.server
 import importlib.metadata
@@ -7,9 +8,11 @@ import os
 import select
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import threading
+import time
 import urllib.parse
 from pathlib import Path
 
@@ -327,11 +330,20 @@ def test_up_waits_for_cloud_init_then_needs_only_a_working_docker(up, run_line):
         assert (done.returncode == 0) is (docker_exit == 0), (wait, cloud_init_exit, docker_exit)
 
 
+def free_port():
+    with socket.create_server(("127.0.0.1", 0)) as s:
+        return s.getsockname()[1]
+
+
 def docker_run(ssh, name):
     """The `docker run -d` command of the container `name`: its words, and its `-e` and `-v` values."""
     words = shlex.split(ssh.commands[ssh.index(f"docker run -d --name {name} ")])
     values = lambda option: [v for flag, v in itertools.pairwise(words) if flag == option]
     return words, dict(v.split("=", 1) for v in values("-e")), values("-v")
+
+
+# Not WORK itself: a job could then replace `tmp-ray` with a link to `/`, and the next start of Grafana would mount that.
+HEAD_VOLUMES = [f"{WORK}/config:{WORK}/config:ro", f"{WORK}/secrets:{WORK}/secrets:ro"]
 
 
 def test_up_starts_the_head_with_tls_a_token_and_a_private_dashboard(up):
@@ -351,7 +363,7 @@ def test_up_starts_the_head_with_tls_a_token_and_a_private_dashboard(up):
         "LD_PRELOAD": "/site-packages/ray_vast/shim/librayvast_shim.so", "RAYVAST_LOCALHOST_PORTS": "6384,6385",
         "RAYVAST_AGENT_ROUTES": "/tmp/rayvast_agent_routes",
         "RAYVAST_PUBLIC_IP": env["RAYVAST_PUBLIC_IP"]}
-    assert f"--node-ip-address={env['RAYVAST_PUBLIC_IP']}" in words and f"--autoscaling-config={WORK}/cluster.yaml" in words
+    assert f"--node-ip-address={env['RAYVAST_PUBLIC_IP']}" in words and f"--autoscaling-config={WORK}/config/cluster.yaml" in words
     assert "--num-cpus=0" in words  # the head runs no tasks
     # PID 1 reaps, workers reach the head on the host's ports, and the container lives as long as Ray.
     assert "--init" in words and "--network host" in " ".join(words) and "--block" in words
@@ -360,7 +372,7 @@ def test_up_starts_the_head_with_tls_a_token_and_a_private_dashboard(up):
     # cluster launcher, the head host sets shm to 0.3 x 1.1 of its RAM, so it follows the head instance type.
     assert "--shm-size=$(awk '/MemTotal/ {print int($2 * 0.33)}' /proc/meminfo)k" in words
     # Without `provider.metrics`: no other container.
-    assert volumes == [f"{WORK}:{WORK}"] and not any("grafana" in c or "prometheus" in c for c in ssh.commands)
+    assert volumes == HEAD_VOLUMES and not any("grafana" in c or "prometheus" in c for c in ssh.commands)
     assert not any("charts" in m for m in messages)
     assert ssh.index("write_head_files") < ssh.index("docker run -d")  # the CA key is made on the head
     assert ssh.commands[-1].endswith("ray status")  # `up` waited until Ray answered
@@ -372,7 +384,7 @@ def test_up_keeps_the_vast_key_off_command_lines_and_out_of_the_config(up, tmp_p
     key_command = f"umask 077 && cat > {WORK}/secrets/vast_api_key"
     assert [c[2] for c in ssh.calls if VAST_KEY in (c[3] or "")] == [key_command]
     assert VAST_KEY not in "\n".join([*ssh.commands, *messages, (tmp_path / "state" / f"{CLUSTER}.json").read_text()])
-    assert ssh.commands[ssh.index("mkdir")] == f"mkdir -p -m 700 {WORK}/secrets {WORK}/build"
+    assert ssh.commands[ssh.index("mkdir")] == f"mkdir -p -m 700 {WORK}/secrets {WORK}/build {WORK}/config"
 
 
 # The stdout of `docker run --rm rayproject/ray:2.61.0-py311-gpu ...`: the NVIDIA ENTRYPOINT prints a banner
@@ -425,6 +437,76 @@ def test_ssh_run_has_a_timeout_and_sends_secrets_on_stdin(monkeypatch, tmp_path)
     with pytest.raises(commands.SshError, match=r"ssh 192\.0\.2\.4: timed out after 5 s: true"):
         commands.Ssh(tmp_path / "k.pem", tmp_path / "known_hosts").run("192.0.2.4", "true", stdin="secret-on-stdin", timeout=5)
     assert seen["timeout"] == 5 and seen["input"] == "secret-on-stdin" and "secret-on-stdin" not in seen["argv"]
+
+
+def user_data(aws):
+    """The cloud-init config that `up` gave to the head."""
+    ec2 = aws.client("ec2")
+    [head] = commands._head_instances(ec2, CLUSTER)
+    data = ec2.describe_instance_attribute(InstanceId=head["InstanceId"], Attribute="userData")["UserData"]["Value"]
+    return base64.b64decode(data).decode()
+
+
+@pytest.mark.skipif(not os.path.exists("/usr/sbin/sshd"), reason="needs sshd")
+@pytest.mark.parametrize("known, server, reason", [
+    ("from up", "the head", "Permission denied"),  # the host key is good: ssh goes on to the login, which this sshd refuses
+    ("from up", "another machine", "Host key verification failed"),
+    ("from an older version", "the head", "Permission denied"),  # `<ip> <key>`, as ssh itself wrote it at the first connection
+    ("nothing", "the head", "Host key verification failed")])
+def test_ssh_talks_only_to_a_server_with_the_host_key_that_up_gave_to_the_head(aws, up, tmp_path, monkeypatch, known, server, reason):
+    known_hosts = tmp_path / "state" / f"{CLUSTER}.known_hosts"
+
+    class FirstContact(FakeSsh):
+        def run(self, *args, **kwargs):
+            assert known_hosts.exists()  # the key is pinned before the first connection
+            return super().run(*args, **kwargs)
+    up(ssh=FirstContact())
+    config = user_data(aws)
+    assert config.startswith("#cloud-config\n")
+    key = tmp_path / "host_key"
+    if server == "the head":
+        key.write_text(yaml.safe_load(config)["ssh_keys"]["ed25519_private"])
+        key.chmod(0o600)
+    else:
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+    if known == "from an older version":
+        public = subprocess.run(["ssh-keygen", "-y", "-f", str(key)], capture_output=True, text=True, check=True).stdout
+        known_hosts.write_text(f"127.0.0.1 {public}")
+    elif known == "nothing":
+        known_hosts.unlink()
+
+    port = free_port()
+    # `Ssh` always uses port 22, so an `ssh` first in the PATH adds the port of this server.
+    wrapper = tmp_path / "bin" / "ssh"
+    wrapper.parent.mkdir()
+    wrapper.write_text(f'#!/bin/sh\nexec {shutil.which("ssh")} -F none -p {port} "$@"\n')
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{wrapper.parent}:{os.environ['PATH']}")
+    sshd = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", "/dev/null", "-h", str(key), "-p", str(port), "-o", "ListenAddress=127.0.0.1",
+                             "-o", "PidFile=none", "-o", "AuthorizedKeysFile=none"], stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(100):
+            try:
+                socket.create_connection(("127.0.0.1", port)).close()
+                break
+            except OSError:
+                time.sleep(0.05)
+        with pytest.raises(commands.SshError, match=reason):
+            REAL_SSH(tmp_path / "state" / CLUSTER / "ssh_key.pem", known_hosts).run("127.0.0.1", "true", stdin=VAST_KEY)
+    finally:
+        sshd.kill()
+        sshd.wait()
+
+
+def test_the_private_host_key_reaches_only_the_user_data_also_when_up_fails(aws, fake_ssh, home, cluster_yaml, wheel, capsys):
+    aws.events.register("before-call.ec2.RunInstances", aws_error("InsufficientInstanceCapacity", "no capacity"))
+    seen = []
+    aws.events.register("provide-client-params.ec2.RunInstances", lambda params, **kwargs: seen.append(params["UserData"]))
+    assert main_up(cluster_yaml, wheel) == 1
+    aws.events.unregister("before-call.ec2.RunInstances")
+    private_lines = yaml.safe_load(seen[0])["ssh_keys"]["ed25519_private"].splitlines()[3:-1]  # the lines before: the same in many keys
+    written = "".join(p.read_text() for p in (home / ".ray-vast").rglob("*") if p.is_file())
+    assert not any(line in "".join(capsys.readouterr()) + written for line in private_lines)
 
 
 def test_a_command_that_fails_on_the_head_is_an_error(monkeypatch, tmp_path):
@@ -666,7 +748,9 @@ def main_up(cluster_yaml, wheel, raw=None):
     ("down", "cluster_name: x\nprovider: {region: us-west-2\n", "line"),  # an unclosed flow mapping: a YAML syntax error
     ("down", "- just\n- a list\n", "mapping"), ("down", "{}", "cluster_name"),
     ("up", yaml.safe_dump({**CLUSTER_YAML, "cluster_name": "bad name"}), "cluster_name 'bad name' must match"),
+    ("up", yaml.safe_dump({**CLUSTER_YAML, "cluster_name": "abc\n"}), "must match"),  # the name goes into shell commands on the head
     ("up", yaml.safe_dump({**CLUSTER_YAML, "available_node_types": {}}), "region"),
+    ("up", yaml.safe_dump(with_provider(vast_api_url="https://evil.example")), "provider.vast_api_url"),  # it would get the vast key
     ("up", yaml.safe_dump(with_provider(max_dollars_per_hour=-1)), "max_dollars_per_hour")])
 def test_main_with_a_bad_yaml_prints_one_line_and_creates_nothing(aws, fake_ssh, tmp_path, installed, capsys, command, text, problem):
     path = tmp_path / "bad.yaml"
@@ -750,20 +834,49 @@ def test_main_dashboard_saves_the_token_says_how_to_use_it_and_opens_the_tunnel(
         tunnels.append((argv, capsys.readouterr().out))
         raise KeyboardInterrupt  # Ctrl-C is the normal way to close it; subprocess.call kills the ssh child before it raises
     monkeypatch.setattr(subprocess, "call", open_tunnel)
-    assert cli.main(["dashboard", str(cluster_yaml)]) == 0
+    port = free_port()
+    assert cli.main(["dashboard", str(cluster_yaml), "-p", str(port)]) == 0
     assert ran[0][-2:] == [f"ubuntu@{running_cluster}", f"cat {WORK}/secrets/token"]
     assert token_file.read_text() == "tok-abc"
     assert [oct(p.stat().st_mode & 0o777) for p in (token_file, directory)] == ["0o600", "0o700"]
     [(tunnel, out)] = tunnels
-    forwards = ["-L", "8265:127.0.0.1:8265", *(["-L", "3000:127.0.0.1:3000"] if metrics else [])]  # Grafana
+    forwards = ["-L", f"{port}:127.0.0.1:8265", *(["-L", "3000:127.0.0.1:3000"] if metrics else [])]  # Grafana
     assert tunnel[-2 - len(forwards):] == ["-N", *forwards, f"ubuntu@{running_cluster}"]
     assert capsys.readouterr().out == "tunnel closed\n"
     # What the user reads before the tunnel opens: the address, and two commands that work in a shell.
-    assert "http://127.0.0.1:8265" in out and "tok-abc" not in out
+    assert f"dashboard at http://127.0.0.1:{port} " in out and f"--address http://127.0.0.1:{port}\n" in out and "tok-abc" not in out
     export = next(line for line in out.splitlines() if line.startswith("  export "))
     show = next(line for line in out.splitlines() if "get it with: " in line).split("get it with: ")[1]
     done = real_run(["bash", "-c", f'{export}; {show}; echo; echo "$RAY_AUTH_MODE $RAY_AUTH_TOKEN_PATH"'], capture_output=True, text=True, check=True)
     assert done.stdout == f"tok-abc\ntoken {token_file}\n"
+
+
+def test_only_attach_leaves_agent_and_x11_forwarding_to_the_ssh_config_of_the_user(running_cluster, cluster_yaml, tmp_path, monkeypatch):
+    config = tmp_path / "ssh_config"
+    config.write_text("Host *\n  ForwardAgent yes\n  ForwardX11 yes\n")
+    real_run, resolved = subprocess.run, []
+
+    def resolve(argv, **kwargs):
+        """What the real ssh makes of the command line and the config of the user."""
+        done = real_run(["ssh", "-G", "-F", str(config), *argv[1:]], capture_output=True, text=True, check=True)
+        resolved.append({line for line in done.stdout.splitlines() if line.startswith(("forwardagent ", "forwardx11 "))})
+        return subprocess.CompletedProcess(argv, 0, "tok-abc", "")
+    monkeypatch.setattr(subprocess, "run", resolve)
+    monkeypatch.setattr(subprocess, "call", lambda argv: resolve(argv).returncode)
+    assert cli.main(["dashboard", str(cluster_yaml), "--port", str(free_port())]) == 0
+    assert cli.main(["attach", str(cluster_yaml)]) == 0
+    off, on = {"forwardagent no", "forwardx11 no"}, {"forwardagent yes", "forwardx11 yes"}
+    assert resolved == [off, off, on]  # the token, the tunnel, the shell
+
+
+def test_main_dashboard_with_a_busy_port_stops_before_ssh(running_cluster, cluster_yaml, monkeypatch, capsys):
+    monkeypatch.setattr(subprocess, "call", lambda argv: pytest.fail("ssh started"))
+    capsys.readouterr()
+    with socket.create_server(("127.0.0.1", 0)) as other:  # it would get the token of the user
+        port = other.getsockname()[1]
+        assert cli.main(["dashboard", str(cluster_yaml), "--port", str(port)]) == 1
+    out, err = capsys.readouterr()
+    assert out == "" and f"port {port} " in err and "`--port`" in err and err.count("\n") == 1
 
 
 def test_dashboard_quotes_a_path_with_a_space(tmp_path):
@@ -771,7 +884,7 @@ def test_dashboard_quotes_a_path_with_a_space(tmp_path):
         def interactive(self, ip, *args):
             return 0
     messages = []
-    commands.dashboard(Tunnel(), "192.0.2.4", tmp_path / "my state", CLUSTER, out=messages.append)
+    commands.dashboard(Tunnel(), "192.0.2.4", tmp_path / "my state", CLUSTER, free_port(), out=messages.append)
     assert sum(f"'{tmp_path}/my state/{CLUSTER}/token'" in m for m in messages) == 2
 
 
@@ -1013,7 +1126,7 @@ def test_up_with_metrics_starts_prometheus_and_grafana_on_localhost_with_limits(
 
     # Ray writes the targets and the dashboards into the shared directory, and sends the browser to the tunnel. The user of the
     # image can have another uid than the user of the head host, so the directory is open like /tmp.
-    assert head_volumes == [f"{WORK}:{WORK}", f"{WORK}/tmp-ray:/tmp/ray"]
+    assert head_volumes == [*HEAD_VOLUMES, f"{WORK}/tmp-ray:/tmp/ray"]
     assert head_env["RAY_PROMETHEUS_HOST"] == "http://127.0.0.1:9090"
     # The metrics ports have no TLS, so no setting may give the token to Prometheus. Ray refuses it without this variable.
     assert head_env["RAY_AUTH_SKIP_METRICS"] == "1"
