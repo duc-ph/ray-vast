@@ -14,7 +14,8 @@ import threading
 from dataclasses import dataclass, field
 
 # Blocklist lifetime by failure kind, in seconds.
-BLOCK_TTL = {"security": 30 * 86400, "network": 86400, "timeout": 86400}
+BLOCK_TTL = {"security": 30 * 86400, "network": 86400, "timeout": 86400, "early end": 3600}
+EARLY_END_S = 600  # a worker that ends by itself within this time after its enrollment counts against its host
 BREAKER_FAILED_SLOTS, BREAKER_PAUSE_S = 3, 600  # rent-loop breaker
 
 
@@ -37,6 +38,7 @@ class Candidate:
     public_ip: str | None = None
     rented_at: float = 0.0
     running_at: float | None = None
+    enrolled_at: float | None = None
     last_seen_at: float | None = None  # the last reconcile pass whose vast listing had the instance
     dph_total: float = 0.0
     gpus: int = 0  # the declared GPU of the node type, set by the provider at rent time (GPU is exact)
@@ -66,6 +68,7 @@ class ClusterState:
         # takes one worker at a time. Never removed while the provider lives: one "no" is enough.
         self.no_hairpin_ips = set()
         self.blocklist = {}  # machine id -> BlockEntry
+        self.early_end_hosts = set()  # machine IDs with a worker that ended early; each further one blocks the host
         self._failed_slots = {}  # node type -> slots in a row that ended with no enrolled worker (rent-loop breaker)
         self._paused_until = {}  # node type -> time until which the rent-loop breaker refuses launches
         self._slot_count = 0
@@ -120,7 +123,8 @@ class ClusterState:
 
     def block(self, machine_id, reason, kind, now):
         with self.lock:
-            self.blocklist[machine_id] = BlockEntry(reason, kind, now + BLOCK_TTL[kind])
+            entry = BlockEntry(reason, kind, now + BLOCK_TTL[kind])
+            self.blocklist[machine_id] = max(entry, self.blocklist.get(machine_id, entry), key=lambda e: e.expires_at)
 
     def is_blocked(self, machine_id, now):
         with self.lock:

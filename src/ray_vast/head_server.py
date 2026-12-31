@@ -24,7 +24,11 @@ from .vast_api import IDENTITY_PORTS
 log = logging.getLogger(__name__)
 
 HANDSHAKE_TIMEOUT_S = 10
-REQUEST_TIMEOUT_S = 30
+REQUEST_TIMEOUT_S = 30  # for each read
+CONNECTION_TIMEOUT_S = 60  # from accept to close
+# For each source IP and port. The workers behind one NAT IP share it: a worker has one request at a time (a heartbeat
+# each 30 s, given up after 10 s).
+MAX_CONNECTIONS_PER_IP = 32
 MAX_BODY_BYTES = 1 << 20
 PORT_CHECK_TIMEOUT_S = 5
 SECURITY_CHECKS = ("no_net_raw_admin", "own_netns", "shm_empty")
@@ -45,19 +49,57 @@ class _TlsServer(http.server.ThreadingHTTPServer):
 
     def __init__(self, address, handler, ctx, head, role):
         self.ctx, self.head, self.role = ctx, head, role
+        self._open_lock = threading.Lock()
+        self._open = {}  # accepted socket -> [source IP, deadline, the socket to shut down at the deadline]
         super().__init__(address, handler)
 
+    def verify_request(self, request, client_address):
+        """In the accept loop, before the thread and the TLS handshake. False closes the connection."""
+        with self._open_lock:
+            if sum(ip == client_address[0] for ip, _, _ in self._open.values()) >= MAX_CONNECTIONS_PER_IP:
+                return False
+            self._open[request] = [client_address[0], time.monotonic() + CONNECTION_TIMEOUT_S, request]
+            return True
+
+    def shutdown_request(self, request):
+        """The end of each connection, also of a refused one and of one whose thread did not start."""
+        with self._open_lock:  # so that `service_actions` never uses a closed file descriptor
+            conn = self._open.pop(request, None)
+            if conn:
+                conn[2].close()
+        super().shutdown_request(request)
+
+    def service_actions(self):
+        """In the accept loop, at least every 0.5 s: end the connections that are over their deadline."""
+        now = time.monotonic()
+        with self._open_lock:
+            for conn in self._open.values():
+                ip, deadline, sock = conn
+                if now < deadline:
+                    continue
+                conn[1] = float("inf")  # once
+                log.warning("closing a connection from %s on port %s: open for %d s", ip, self.role, CONNECTION_TIMEOUT_S)
+                try:
+                    # Its thread then sees the end of the stream and frees the socket. Not SSLSocket.shutdown: that one
+                    # drops the TLS layer first, and the thread could then send an answer in plain text.
+                    socket.socket.shutdown(sock, socket.SHUT_RDWR)
+                except OSError:
+                    pass  # closed already
+
     def finish_request(self, request, client_address):
+        request.settimeout(HANDSHAKE_TIMEOUT_S)
         try:
-            request.settimeout(HANDSHAKE_TIMEOUT_S)
-            tls = self.ctx.wrap_socket(request, server_side=True)
-        except (ssl.SSLError, OSError) as e:
+            tls = self.ctx.wrap_socket(request, server_side=True, do_handshake_on_connect=False)
+            with self._open_lock:
+                self._open[request][2] = tls  # wrap_socket took the file descriptor out of `request`
+            tls.do_handshake()
+        except OSError as e:  # ssl.SSLError is one too
             log.info("TLS handshake failed on port %s from %s: %s", self.role, client_address[0], type(e).__name__)
             return
         try:
             self.RequestHandlerClass(tls, client_address, self)
-        finally:
-            tls.close()
+        except OSError as e:
+            log.info("request on port %s from %s ended early: %s", self.role, client_address[0], type(e).__name__)
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
@@ -249,6 +291,7 @@ class HeadServer:
                                  if s.node_type == cand.node_type and s.instance_id is None), None)
                 if slot is not None:
                     state.mark_enrolled(instance_id)
+                    cand.enrolled_at = self.clock()
                     slot.instance_id, slot.status = instance_id, "setting-up"
                     cand.join_token = None  # one enrollment only
                     state.slot_enrolled(slot.node_type)
@@ -329,7 +372,7 @@ class HeadServer:
                     refused - refused_before if refusals_rose else 0, status["pids_current"], status["pids_max"],
                     status["ports_in_use"], status["ports_total"], PROCESS_LIMIT_DOCS_URL)
         elif body.get("kind") == "token_check" and body.get("ok") is not True:
-            self.end(cand, "token check failed: " + str(body.get("reason", ""))[:200])
+            self.end(cand, "token check failed: " + str(body.get("reason", ""))[:200], "early end")
         elif body.get("kind") == "destroy":
             log.warning("worker %s asks to be destroyed: %s", instance_id, _clip(body.get("reason")))
         return 200, {}

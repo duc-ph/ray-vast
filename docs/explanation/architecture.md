@@ -54,6 +54,8 @@ The head declares `CPU: 0`. So tasks and actors with resources run on the worker
 
 A host that fails goes on the blocklist of the cluster for 1 day, or for 30 days if its isolation, CPU or GPU check failed. `down` clears the blocklist.
 
+A worker can also end by itself within 10 minutes after its enrollment, for example because its container exits. When this happens on the same host for the second time, the host goes on the blocklist for 1 hour. `monitor.log` then says `machine <id> is skipped for 1 hour`. A worker that Ray ends does not count.
+
 If 3 requested workers of a node type in a row do not arrive, the provider stops new rentals of this node type for 10 minutes. So a broken image does not cost money again and again.
 
 ## The network
