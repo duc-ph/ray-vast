@@ -5,7 +5,7 @@
 Security fixes. Update, and make running clusters again with `ray-vast down` and `ray-vast up`.
 
 - The cluster token no longer goes to a worker without encryption. This happened with `ray list runtime-envs` and with the logs of a job whose driver runs on a worker. These connections now use TLS.
-- `ray job submit --entrypoint-num-gpus 1`, `ray job logs` for such a job, and `ray list runtime-envs` now work.
+- `ray job submit --entrypoint-num-gpus 1` and `ray job logs` for such a job now work. `ray list runtime-envs` now reaches the workers, but a bug in Ray 2.61 can still make it fail.
 - `up` checks the SSH host key of the head from the first connection.
 - `max_dollars_per_hour` counts the price of the whole disk (`disk_gb`). Before, it counted about 8 GB. Fewer offers can fit your budget.
 - One worker IP can no longer block the head server with many connections.
