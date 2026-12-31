@@ -197,7 +197,7 @@ def test_network_battery_and_no_token_on_the_wire(record, lifecycle, session_env
     record.evidence("job_on_a_worker.txt", on_worker.stdout + on_worker.stderr)
     record.check("`ray job submit --entrypoint-num-cpus 1` shows the log of a driver on a worker", on_worker.returncode == 0 and
                  "\nGPU 0: " in on_worker.stdout, on_worker.stdout[-300:])
-    record.check("`ray list runtime-envs` reads the workers", (envs.data or {}).get("on_workers", 0) >= 1, envs.data)
+    record.check("the dashboard reads the runtime envs of the workers", (envs.data or {}).get("on_workers", 0) >= 1, envs.data)
     hits = lifecycle.ssh(f"sudo grep -c -a -F -f {secrets_dir}/token /tmp/rv_cap.pcap; ls -l /tmp/rv_cap.pcap", check=False)
     lifecycle.ssh("sudo rm -f /tmp/rv_cap.pcap", check=False)
     record.evidence("token_in_capture.txt", hits)
