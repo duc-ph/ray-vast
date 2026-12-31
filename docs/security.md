@@ -46,7 +46,7 @@ The head runs `provider.image` next to your vast key. The cluster YAML chooses t
 
 ### A task can read the head credentials
 
-`CPU: 0` on the head does not stop a task with `num_cpus=0`. The driver of each job also runs on the head.
+`CPU: 0` on the head does not stop a task with `num_cpus=0`. By default, the driver of a job also runs on the head.
 This code can read the vast key, the CA key, the cluster token and the registry login. Run only code that you trust.
 
 ### Full vast account key on the head

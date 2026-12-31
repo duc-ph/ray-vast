@@ -188,12 +188,13 @@ def test_network_battery_and_no_token_on_the_wire(record, lifecycle, session_env
     ray = [str(BIN / "ray")]
     on_worker = subprocess.run([*ray, "job", "submit", "--entrypoint-num-gpus", "1", "--", "nvidia-smi", "-L"], env=session_env,
                                capture_output=True, text=True, timeout=600, check=False)
-    envs = subprocess.run([*ray, "list", "runtime-envs"], env=session_env, capture_output=True, text=True, timeout=120, check=False)
+    envs = lifecycle.job(session_env, ["python", "runtime_envs.py"], record.dir, name="runtime_envs", timeout=300,
+                         working_dir=workdir(JOBS / "runtime_envs.py"), runtime_env={"env_vars": {"RV_LISTED": "1"}}, prefix="RUNTIME_ENVS_JSON")
     lifecycle.ssh("sudo pkill -INT tcpdump; sleep 3", check=False)
-    record.evidence("job_on_a_worker.txt", on_worker.stdout + on_worker.stderr + envs.stdout + envs.stderr)
+    record.evidence("job_on_a_worker.txt", on_worker.stdout + on_worker.stderr)
     record.check("`ray job submit --entrypoint-num-gpus 1` shows the log of a driver on a worker", on_worker.returncode == 0 and
                  "\nGPU 0: " in on_worker.stdout, on_worker.stdout[-300:])
-    record.check("`ray list runtime-envs` reads the workers", envs.returncode == 0, envs.stderr[-300:])
+    record.check("`ray list runtime-envs` reads the workers", (envs.data or {}).get("on_workers", 0) >= 1, envs.data)
     hits = lifecycle.ssh(f"sudo grep -c -a -F -f {secrets_dir}/token /tmp/rv_cap.pcap; ls -l /tmp/rv_cap.pcap", check=False)
     lifecycle.ssh("sudo rm -f /tmp/rv_cap.pcap", check=False)
     record.evidence("token_in_capture.txt", hits)

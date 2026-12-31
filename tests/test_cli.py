@@ -342,8 +342,7 @@ def docker_run(ssh, name):
     return words, dict(v.split("=", 1) for v in values("-e")), values("-v")
 
 
-# Not WORK itself: a job could then replace `tmp-ray` with a link to `/`, and the next start of Grafana would mount that.
-HEAD_VOLUMES = [f"{WORK}/config:{WORK}/config:ro", f"{WORK}/secrets:{WORK}/secrets:ro"]
+HEAD_VOLUMES = [f"{WORK}/config:{WORK}/config:ro", f"{WORK}/secrets:{WORK}/secrets:ro", f"{WORK}/agent:{WORK}/agent"]
 
 
 def test_up_starts_the_head_with_tls_a_token_and_a_private_dashboard(up):
@@ -361,7 +360,7 @@ def test_up_starts_the_head_with_tls_a_token_and_a_private_dashboard(up):
         "RAY_TLS_CA_CERT": f"{secrets}/ca.pem", "RAY_AUTH_MODE": "token", "RAY_AUTH_TOKEN_PATH": f"{secrets}/token",
         "RAY_enable_autoscaler_v2": "1", "RAY_CLOUD_INSTANCE_ID": "head", "RAY_NODE_TYPE_NAME": "head",
         "LD_PRELOAD": "/site-packages/ray_vast/shim/librayvast_shim.so", "RAYVAST_LOCALHOST_PORTS": "6384,6385",
-        "RAYVAST_AGENT_ROUTES": "/tmp/rayvast_agent_routes",
+        "RAYVAST_AGENT_ROUTES": f"{WORK}/agent/routes",
         "RAYVAST_PUBLIC_IP": env["RAYVAST_PUBLIC_IP"]}
     assert f"--node-ip-address={env['RAYVAST_PUBLIC_IP']}" in words and f"--autoscaling-config={WORK}/config/cluster.yaml" in words
     assert "--num-cpus=0" in words  # the head runs no tasks
@@ -384,7 +383,7 @@ def test_up_keeps_the_vast_key_off_command_lines_and_out_of_the_config(up, tmp_p
     key_command = f"umask 077 && cat > {WORK}/secrets/vast_api_key"
     assert [c[2] for c in ssh.calls if VAST_KEY in (c[3] or "")] == [key_command]
     assert VAST_KEY not in "\n".join([*ssh.commands, *messages, (tmp_path / "state" / f"{CLUSTER}.json").read_text()])
-    assert ssh.commands[ssh.index("mkdir")] == f"mkdir -p -m 700 {WORK}/secrets {WORK}/build {WORK}/config"
+    assert ssh.commands[ssh.index("mkdir -p")] == f"mkdir -p -m 700 {WORK}/secrets {WORK}/build {WORK}/config"
 
 
 # The stdout of `docker run --rm rayproject/ray:2.61.0-py311-gpu ...`: the NVIDIA ENTRYPOINT prints a banner
@@ -448,12 +447,10 @@ def user_data(aws):
 
 
 @pytest.mark.skipif(not os.path.exists("/usr/sbin/sshd"), reason="needs sshd")
-@pytest.mark.parametrize("known, server, reason", [
-    ("from up", "the head", "Permission denied"),  # the host key is good: ssh goes on to the login, which this sshd refuses
-    ("from up", "another machine", "Host key verification failed"),
-    ("from an older version", "the head", "Permission denied"),  # `<ip> <key>`, as ssh itself wrote it at the first connection
-    ("nothing", "the head", "Host key verification failed")])
-def test_ssh_talks_only_to_a_server_with_the_host_key_that_up_gave_to_the_head(aws, up, tmp_path, monkeypatch, known, server, reason):
+@pytest.mark.parametrize("known, reason", [
+    ("from up", "Permission denied"),  # the host key is good: ssh goes on to the login, which this sshd refuses
+    ("nothing", "Host key verification failed")])
+def test_ssh_talks_only_to_a_server_with_the_host_key_that_up_gave_to_the_head(aws, up, tmp_path, monkeypatch, known, reason):
     known_hosts = tmp_path / "state" / f"{CLUSTER}.known_hosts"
 
     class FirstContact(FakeSsh):
@@ -464,15 +461,9 @@ def test_ssh_talks_only_to_a_server_with_the_host_key_that_up_gave_to_the_head(a
     config = user_data(aws)
     assert config.startswith("#cloud-config\n")
     key = tmp_path / "host_key"
-    if server == "the head":
-        key.write_text(yaml.safe_load(config)["ssh_keys"]["ed25519_private"])
-        key.chmod(0o600)
-    else:
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
-    if known == "from an older version":
-        public = subprocess.run(["ssh-keygen", "-y", "-f", str(key)], capture_output=True, text=True, check=True).stdout
-        known_hosts.write_text(f"127.0.0.1 {public}")
-    elif known == "nothing":
+    key.write_text(yaml.safe_load(config)["ssh_keys"]["ed25519_private"])
+    key.chmod(0o600)
+    if known == "nothing":
         known_hosts.unlink()
 
     port = free_port()

@@ -243,10 +243,10 @@ def pipe(a, b):
         for sock in (a, b):
             sock.settimeout(None)
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)  # no idle limit: a job can be silent for hours
-            selector.register(sock, selectors.EVENT_READ)
+            selector.register(sock, selectors.EVENT_READ, sock)
         while True:
             ready = [s for s in (a, b) if isinstance(s, ssl.SSLSocket) and s.pending()]
-            for sock in ready or [key.fileobj for key, _ in selector.select()]:
+            for sock in ready or [key.data for key, _ in selector.select()]:
                 sock.setblocking(False)  # readable can also mean a part of a TLS record, or no data at all (a session ticket)
                 try:
                     data = sock.recv(65536)
@@ -280,11 +280,19 @@ def serve_agent(private_ip, port, head_ip, ctx):
 
     def accept():
         while True:
-            conn, (ip, _) = listener.accept()
+            try:
+                conn, (ip, _) = listener.accept()
+            except OSError:  # no free file descriptor
+                time.sleep(0.1)
+                continue
             if ip != head_ip or not slots.acquire(blocking=False):
                 conn.close()
                 continue
-            threading.Thread(target=relay, args=(conn,), daemon=True).start()
+            try:
+                threading.Thread(target=relay, args=(conn,), daemon=True).start()
+            except RuntimeError:  # the process limit, which Ray can reach
+                conn.close()
+                slots.release()
 
     threading.Thread(target=accept, daemon=True).start()
 

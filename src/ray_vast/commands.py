@@ -358,10 +358,12 @@ def up(config_path, raw_config, session, ssh, *, wheel=None, vast_key, operator_
         "RAY_USE_TLS": "1", "RAY_TLS_SERVER_CERT": f"{secrets}/head.pem", "RAY_TLS_SERVER_KEY": f"{secrets}/head.key",
         "RAY_TLS_CA_CERT": f"{secrets}/ca.pem", "RAY_AUTH_MODE": "token", "RAY_AUTH_TOKEN_PATH": f"{secrets}/token",
         "LD_PRELOAD": shim_path, "RAYVAST_PUBLIC_IP": head_ip, "RAYVAST_PRIVATE_IP": private_ip,
-        "RAYVAST_LOCALHOST_PORTS": f"{JOB_PORT},{RUNTIME_ENV_PORT}", "RAYVAST_AGENT_ROUTES": "/tmp/rayvast_agent_routes",
+        "RAYVAST_LOCALHOST_PORTS": f"{JOB_PORT},{RUNTIME_ENV_PORT}", "RAYVAST_AGENT_ROUTES": f"{work}/agent/routes",
     }
     # Not `work` itself: a job could then replace `tmp-ray` with a link to `/`, and the next start of Grafana would mount that.
-    volumes = f"-v {head_config_dir}:{head_config_dir}:ro -v {secrets}:{secrets}:ro"
+    volumes = f"-v {head_config_dir}:{head_config_dir}:ro -v {secrets}:{secrets}:ro -v {work}/agent:{work}/agent"
+    # Not in /tmp, where a job can clean up. Mode 777: the user of the image can have any uid, and agent_relay.py replaces the file.
+    ssh.run(head_ip, f"mkdir -m 777 {work}/agent && echo 0 0 > {work}/agent/routes")
     if provider["metrics"]:
         # Ray writes the list of the scrape targets and the Grafana settings into /tmp/ray, with absolute paths. So the other
         # containers mount the directory at the same path. Mode 1777: the user of the image can have any uid.

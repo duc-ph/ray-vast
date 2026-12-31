@@ -4,6 +4,7 @@ RAYVAST_PUBLIC_IP is a TEST-NET address that no host owns. RAYVAST_PRIVATE_IP is
 loopback interface without setup. The tests use the committed .so, or the .so in RAYVAST_TEST_SHIM_SO (for example a
 build of a changed shim source).
 """
+import errno
 import json
 import os
 import shutil
@@ -329,3 +330,29 @@ def test_a_connection_to_an_agent_of_a_worker_goes_to_the_relay(shimmed, tmp_pat
     env = {"RAYVAST_AGENT_ROUTES": str(routes)}
     assert shimmed(code.format(own=False), **env) == [[f"{prefix}127.0.0.1", relay.getsockname()[1]], "refused"]
     assert shimmed(code.format(own=True), **env) == [[f"{prefix}127.0.0.3", port], "refused"]
+
+
+def test_a_connection_fails_when_the_routes_file_cannot_be_read(shimmed, tmp_path):
+    """A direct connection could carry the token to an agent in the clear."""
+    worker = socket.create_server(("127.0.0.3", 0))
+    local = socket.create_server(("127.0.0.1", 0))
+    code = f"""
+        import resource
+        def result(address, no_fds=False):
+            with socket.socket() as s:
+                limits = resource.getrlimit(resource.RLIMIT_NOFILE)
+                if no_fds:
+                    resource.setrlimit(resource.RLIMIT_NOFILE, (0, limits[1]))
+                try:
+                    return s.connect_ex(address)
+                finally:
+                    resource.setrlimit(resource.RLIMIT_NOFILE, limits)
+        worker, local = {worker.getsockname()!r}, {local.getsockname()!r}
+        print(json.dumps([result(worker), result(worker, no_fds=True), result(local)]))
+    """
+    routes = tmp_path / "routes"
+    routes.write_text("0 0\n")
+    refused = errno.ECONNREFUSED
+    assert shimmed(code, RAYVAST_AGENT_ROUTES=str(routes)) == [0, refused, 0]
+    routes.unlink()
+    assert shimmed(code, RAYVAST_AGENT_ROUTES=str(routes)) == [refused, refused, 0]

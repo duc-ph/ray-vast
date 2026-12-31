@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 PROJECT = Path(__file__).resolve().parents[1]
-COMMITTED_SHIM_SHA256 = "7854b3bc7acea633c68b18ac7227161ec407eaccfcaf75c9b929818c201c54e7"
+COMMITTED_SHIM_SHA256 = "b5b0b151c062200b642254b7773014031ef60b40d0271073ff121f74d4c0c179"
 
 
 @pytest.fixture(scope="module")

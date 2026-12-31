@@ -117,6 +117,9 @@ class Cluster:
         self.sg_id = self.ec2.create_security_group(GroupName=f"rvlocal-{tmp_path.name}", Description="rvlocal")["GroupId"]
         (self.work / "secrets").mkdir(parents=True)
         pki.write_head_files(self.work / "secrets", box_ip)
+        (self.work / "agent").mkdir()
+        (self.work / "agent").chmod(0o777)
+        (self.work / "agent" / "routes").write_text("0 0\n")
         (self.work / "secrets" / "vast_api_key").write_text(fake.account_key + "\n")
         shutil.copy(PYPI_DIR / "src/ray_vast/shim/librayvast_shim.so", self.work / "librayvast_shim.so")
         self.config = None
@@ -154,7 +157,7 @@ class Cluster:
             "RAY_TLS_SERVER_KEY": "/work/secrets/head.key", "RAY_TLS_CA_CERT": "/work/secrets/ca.pem",
             "RAY_AUTH_MODE": "token", "RAY_AUTH_TOKEN_PATH": "/work/secrets/token",
             "LD_PRELOAD": "/work/librayvast_shim.so", "RAYVAST_PUBLIC_IP": ip, "RAYVAST_PRIVATE_IP": ip,
-            "RAYVAST_LOCALHOST_PORTS": "6384,6385", "RAYVAST_AGENT_ROUTES": "/tmp/rayvast_agent_routes",
+            "RAYVAST_LOCALHOST_PORTS": "6384,6385", "RAYVAST_AGENT_ROUTES": "/work/agent/routes",
             "AWS_ENDPOINT_URL": self.moto_url, "AWS_ACCESS_KEY_ID": "x", "AWS_SECRET_ACCESS_KEY": "x",
             "AWS_DEFAULT_REGION": REGION, "PYTHONPATH": "/e2e", **extra_env,
         }

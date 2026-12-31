@@ -305,17 +305,15 @@ class VastNodeProvider(NodeProvider):
             for slot in [s for s in self.state.slots.values() if s.instance_id == instance_id]:
                 self.state.remove_slot(slot.id)
             remaining = self.state.ip_ref_remove(cand.public_ip) if cand.public_ip else None
-            now, skip_host = self._clock(), False
+            now = self._clock()
             if block_kind == "early end" and cand.enrolled_at is not None and now - cand.enrolled_at <= EARLY_END_S:
-                skip_host = cand.machine_id in self.state.early_end_hosts
-                self.state.early_end_hosts.add(cand.machine_id)
-                if skip_host:
+                if cand.machine_id in self.state.early_end_hosts:
                     self.state.block(cand.machine_id, reason, block_kind, now)
+                    log.warning("machine %s is skipped for 1 hour: at least 2 of its workers ended within %d min after enrollment",
+                                cand.machine_id, EARLY_END_S // 60)
+                self.state.early_end_hosts.add(cand.machine_id)
         log.warning("ending instance %s (machine %s, ip %s): %r", instance_id, cand.machine_id, cand.public_ip,
                     reason[:300])
-        if skip_host:
-            log.warning("machine %s is skipped for 1 hour: at least 2 of its workers ended within %d min after enrollment",
-                        cand.machine_id, EARLY_END_S // 60)
         try:
             self._vast.destroy_instance(instance_id)
         except Exception as e:  # noqa: BLE001 - the orphan sweep retries

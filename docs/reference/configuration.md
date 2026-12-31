@@ -22,7 +22,7 @@ ray-vast ignores the Ray fields `auth`, `file_mounts`, `setup_commands`, `initia
 |---|---|---|---|
 | `image` | string | required | Docker image for the head and the workers. Read [Use GPU images](../how-to/node-types.md#use-gpu-images). |
 | `image_login_env` | string | not set | For a private image only: the name of the variable that holds the registry login. Do not put the login itself in the YAML. Read [Use a private image](../how-to/node-types.md#use-a-private-image). |
-| `max_dollars_per_hour` | number above 0 | required | Limit for the sum of `dph_total` over all workers and candidates, with the price of their disks. Read [Set a budget](../how-to/control-cost.md#set-a-budget). |
+| `max_dollars_per_hour` | number above 0 | required | Limit for the sum of `dph_total` over all workers and candidates. Read [Set a budget](../how-to/control-cost.md#set-a-budget). |
 | `candidate_factor` | integer | `2` | The most instances that the provider rents for each worker that Ray asks for. Read [Rent fewer candidates](../how-to/control-cost.md#rent-fewer-candidates). |
 | `metrics` | boolean | `false` | `true` shows time-series charts in the Ray dashboard. Read [`provider.metrics`](#providermetrics). |
 

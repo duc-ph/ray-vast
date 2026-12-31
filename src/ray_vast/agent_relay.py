@@ -6,41 +6,21 @@ reads the worker's address from the `Host` header and goes on with mutual TLS to
 
 The shim knows the agents from the routes file: first `<pid of this process> <port of this relay>`, then one `<ip> <port>` for
 each agent. It does not touch the connections of this process. A route stays after its worker ends: a late connection then
-fails here, and does not go out in the clear."""
+fails here, and does not go out in the clear. `up` makes the file before Ray starts: without it, the shim refuses connections."""
 import logging
 import os
-import selectors
 import socket
 import ssl
 import threading
+import time
 from pathlib import Path
+
+from .worker.bootstrap import pipe
 
 log = logging.getLogger(__name__)
 
 TIMEOUT_S = 10  # for the request head, the connect and the TLS handshake
 MAX_REQUEST_HEAD_BYTES = 1 << 16
-
-
-def pipe(a, b):
-    """Copy bytes both ways until one side closes. One thread, because an SSLSocket is not safe for two."""
-    with selectors.DefaultSelector() as selector:
-        for sock in (a, b):
-            sock.settimeout(None)
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)  # no idle limit: a job can be silent for hours
-            selector.register(sock, selectors.EVENT_READ)
-        while True:
-            ready = [s for s in (a, b) if isinstance(s, ssl.SSLSocket) and s.pending()]
-            for sock in ready or [key.fileobj for key, _ in selector.select()]:
-                sock.setblocking(False)  # readable can also mean a part of a TLS record, or no data at all (a session ticket)
-                try:
-                    data = sock.recv(65536)
-                except (ssl.SSLWantReadError, BlockingIOError):
-                    continue
-                finally:
-                    sock.setblocking(True)
-                if not data:
-                    return
-                (b if sock is a else a).sendall(data)
 
 
 class AgentRelay:
@@ -73,9 +53,15 @@ class AgentRelay:
         while True:
             try:
                 conn, _ = self._listener.accept()
-            except OSError:  # stop()
-                return
-            threading.Thread(target=self._relay, args=(conn,), daemon=True).start()
+            except OSError:
+                if self._listener.fileno() == -1:  # stop()
+                    return
+                time.sleep(0.1)  # no free file descriptor
+                continue
+            try:
+                threading.Thread(target=self._relay, args=(conn,), daemon=True).start()
+            except RuntimeError:  # the process limit
+                conn.close()
 
     def _relay(self, conn):
         with conn:

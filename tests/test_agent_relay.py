@@ -3,8 +3,11 @@
 The worker's address is 127.0.0.2 and the agent listens on 127.0.0.1, both on the same port, as on a real worker."""
 import http.client
 import http.server
+import resource
+import socket
 import ssl
 import threading
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -65,7 +68,7 @@ def world(tmp_path):
         conn.request("POST", "/x", body=body, headers={"Host": host, "Authorization": "Bearer T"})
         return conn.getresponse()
 
-    yield SimpleNamespace(agent=agent, port=port, relay=relay, request=request, serve_worker=serve_worker, cert=cert, ca=ca,
+    yield SimpleNamespace(agent=agent, port=port, relay=relay, request=request, serve_worker=serve_worker, cert=cert, ca=ca, routes_file=tmp_path / "routes",
                           routes=lambda: (tmp_path / "routes").read_text().splitlines()[1:])
     relay.stop()
     agent.shutdown()
@@ -84,9 +87,13 @@ def test_a_request_and_a_slow_answer_go_through_the_relay(world):
 
 
 def test_the_relay_sends_nothing_to_an_unknown_address_or_to_a_worker_without_its_cert(world):
+    with socket.create_server((WORKER, 0)) as other:
+        with pytest.raises((http.client.HTTPException, OSError)):
+            world.request(host=f"{WORKER}:{other.getsockname()[1]}")  # not an agent of a worker
+        other.settimeout(0)
+        with pytest.raises(BlockingIOError):
+            other.accept()
     world.serve_worker(cert_ip="127.0.0.3")  # a valid node cert of another worker
-    with pytest.raises((http.client.HTTPException, OSError)):
-        world.request()  # not a worker
     world.relay.add_worker(WORKER, [world.port], [world.port])
     with pytest.raises((http.client.HTTPException, OSError)):
         world.request()
@@ -119,3 +126,50 @@ def test_a_new_worker_on_the_same_ip_takes_over_the_ports_of_an_ended_one(world)
     world.relay.add_worker("192.0.2.1", [40000, 40004, 40005], [40004, 40005])
     world.relay.add_worker("192.0.2.1", [40004, 40008, 40009], [40008, 40009])  # 40004 is now a gRPC port
     assert world.routes() == ["192.0.2.1 40005", "192.0.2.1 40008", "192.0.2.1 40009"]
+
+
+def test_the_worker_has_a_limit_of_connections_and_a_closed_one_makes_room(world, monkeypatch):
+    monkeypatch.setattr(bootstrap, "AGENT_CONNECTIONS", 2)
+    world.serve_worker()
+    world.relay.add_worker(WORKER, [world.port], [world.port])
+    world.agent.more.set()
+    held = [socket.create_connection((WORKER, world.port), source_address=(HEAD, 0)) for _ in range(2)]
+    with pytest.raises((http.client.HTTPException, OSError)):
+        world.request()
+    held[0].close()
+    time.sleep(0.5)
+    assert world.request().status == 200
+    held[1].close()
+
+
+def test_both_ends_go_on_after_a_moment_without_threads_or_file_descriptors(world, monkeypatch):
+    world.serve_worker()
+    world.relay.add_worker(WORKER, [world.port], [world.port])
+    world.agent.more.set()
+    fail, start = {"_relay", "relay"}, threading.Thread.start
+
+    def start_or_fail(self):
+        name = getattr(getattr(self, "_target", None), "__name__", "")
+        if name in fail:
+            fail.remove(name)
+            raise RuntimeError("can't start new thread")
+        start(self)
+    monkeypatch.setattr(threading.Thread, "start", start_or_fail)
+    for _ in range(2):  # first the relay on the head, then the worker
+        with pytest.raises((http.client.HTTPException, OSError)):
+            world.request()
+    assert not fail and world.request().status == 200
+
+    relay_port = int(world.routes_file.read_text().split()[1])
+    clients = [(socket.socket(), address) for address in [(HEAD, relay_port), (WORKER, world.port)] * 2]
+    limits = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (0, limits[1]))
+    try:
+        for client, address in clients:  # two for each: the accept() that waits already has its file descriptor
+            client.connect(address)
+        time.sleep(0.3)
+    finally:
+        resource.setrlimit(resource.RLIMIT_NOFILE, limits)
+    for client, _ in clients:
+        client.close()
+    assert world.request().status == 200

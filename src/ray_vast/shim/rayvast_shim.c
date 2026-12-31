@@ -25,7 +25,8 @@
  *      its own network namespace. A connect to one of its ports goes to the
  *      public IP unchanged, and hairpin NAT takes it to that container.
  *   5. connect(an agent of a worker, a line of AGENT_ROUTES) -> connect(127.0.0.1, port of the relay),
- *      except in the process of the relay
+ *      except in the process of the relay. If the file cannot be read, a connect to any address but 127.0.0.1
+ *      fails with ECONNREFUSED: it could carry the cluster token to an agent in the clear.
  *   6. everything else passes through unchanged.
  *
  * A bind for a port in LOCALHOST_PORTS (rule 1, or a bind that is already to
@@ -73,7 +74,7 @@ static int n_own_ports;
  * processes) overwrites the original environ strings. */
 static char log_path[512];
 /* On the head only: the routes file of agent_relay.py. */
-static char routes_path[512];
+static char *routes_path;
 static volatile int initialized;
 
 /* Parse a comma list of ports into `ports`; return the count. */
@@ -160,8 +161,7 @@ static void init(void)
     if (s && strlen(s) < sizeof log_path)
         strcpy(log_path, s);
     s = getenv("RAYVAST_AGENT_ROUTES");
-    if (s && strlen(s) < sizeof routes_path)
-        strcpy(routes_path, s);
+    routes_path = s ? strdup(s) : NULL;
     __sync_synchronize();
     initialized = 1;
     errno = saved_errno;
@@ -169,11 +169,48 @@ static void init(void)
 
 __attribute__((constructor)) static void shim_constructor(void) { init(); }
 
+/* The port of the relay on 127.0.0.1 if ip:port is an HTTP agent of a worker, 0 if it is not, -1 if the routes file cannot be
+ * read. The file is small, and a process makes few connections, so each connect reads it. Keeps errno. */
+static int relay_port(struct in_addr ip, unsigned short port)
+{
+    if (!routes_path || ip.s_addr == htonl(INADDR_LOOPBACK))
+        return 0;
+    int saved_errno = errno;
+    char ip_s[INET_ADDRSTRLEN], want[32], line[64];
+    inet_ntop(AF_INET, &ip, ip_s, sizeof ip_s);
+    snprintf(want, sizeof want, "%s %u", ip_s, port);
+    int pid = 0, relay = 0, found = 0, own = 0;
+    char buf[4096];
+    size_t len = 0;
+    ssize_t n = -1;
+    int fd = open(routes_path, O_RDONLY | O_CLOEXEC);
+    while (fd >= 0 && !found && !own && (n = read(fd, buf, sizeof buf)) > 0)
+        for (ssize_t i = 0; i < n && !found && !own; i++) {
+            if (buf[i] != '\n') {
+                if (len < sizeof line - 1)
+                    line[len++] = buf[i];
+                continue;
+            }
+            line[len] = 0;
+            len = 0;
+            if (!relay) {
+                sscanf(line, "%d %d", &pid, &relay);
+                own = pid == (int)getpid();  /* the relay itself connects to the worker */
+            } else {
+                found = strcmp(line, want) == 0;
+            }
+        }
+    if (fd >= 0)
+        close(fd);
+    errno = saved_errno;
+    return n < 0 ? -1 : found ? relay : 0;
+}
+
 /*
- * Decide the rewrite for one call. Returns 1 and fills *out if the address
- * must change, with *out_len set to the size of the struct that was copied
+ * Decide the rewrite for one call. Returns -1 if the call must fail (rule 5).
+ * Returns 1 and fills *out if the address must change, with *out_len set to the size of the struct that was copied
  * (so no uninitialized bytes are passed on). is_bind selects rules 1-2,
- * else rules 3-4. *loopback_bind is set to 1 for a bind to a LOCALHOST_PORTS
+ * else rules 3-5. *loopback_bind is set to 1 for a bind to a LOCALHOST_PORTS
  * port, also when the address does not change.
  */
 static int rewrite(const struct sockaddr *addr, socklen_t len, int is_bind,
@@ -210,12 +247,19 @@ static int rewrite(const struct sockaddr *addr, socklen_t len, int is_bind,
     int is_localhost_port = in_ports(port, localhost_ports, n_localhost_ports);
     int is_public = !v6_any && have_public && ip4->s_addr == public_ip.s_addr;
 
+    int relay = is_bind || v6_any ? 0 : relay_port(*ip4, port);
+    if (relay < 0)
+        return -1;
+
     struct in_addr target;
     if (is_bind && is_localhost_port) {                    /* rule 1 */
         target.s_addr = htonl(INADDR_LOOPBACK);
         *loopback_bind = 1;
     } else if (is_public && !is_bind && is_localhost_port) { /* rule 3 */
         target.s_addr = htonl(INADDR_LOOPBACK);
+    } else if (relay) {                                    /* rule 5 */
+        target.s_addr = htonl(INADDR_LOOPBACK);
+        ((struct sockaddr_in *)out)->sin_port = htons((unsigned short)relay);  /* sin6_port has the same place */
     } else if (is_public && have_private && (is_bind || !have_own_ports
                                              || in_ports(port, own_ports, n_own_ports)
                                              || port_listening(port))) {
@@ -235,46 +279,6 @@ static int rewrite(const struct sockaddr *addr, socklen_t len, int is_bind,
     }
     *ip4 = target;
     return 1;
-}
-
-/* The port of the relay on 127.0.0.1 if ip:port is an HTTP agent of a worker, else 0. The file is small, and a process
- * makes few connections, so each connect reads it. Keeps errno. */
-static unsigned short relay_port(struct in_addr ip, unsigned short port)
-{
-    if (!routes_path[0])
-        return 0;
-    int saved_errno = errno;
-    int fd = open(routes_path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) {
-        errno = saved_errno;
-        return 0;
-    }
-    char ip_s[INET_ADDRSTRLEN], want[32], line[64];
-    inet_ntop(AF_INET, &ip, ip_s, sizeof ip_s);
-    snprintf(want, sizeof want, "%s %u", ip_s, port);
-    int pid = 0, relay = 0, found = 0, own = 0;
-    char buf[4096];
-    size_t len = 0;
-    ssize_t n;
-    while (!found && !own && (n = read(fd, buf, sizeof buf)) > 0)
-        for (ssize_t i = 0; i < n && !found && !own; i++) {
-            if (buf[i] != '\n') {
-                if (len < sizeof line - 1)
-                    line[len++] = buf[i];
-                continue;
-            }
-            line[len] = 0;
-            len = 0;
-            if (!relay) {
-                sscanf(line, "%d %d", &pid, &relay);
-                own = pid == (int)getpid();  /* the relay itself connects to the worker */
-            } else {
-                found = strcmp(line, want) == 0;
-            }
-        }
-    close(fd);
-    errno = saved_errno;
-    return found ? (unsigned short)relay : 0;
 }
 
 static void log_rewrite(const char *call, const struct sockaddr *old_addr,
@@ -374,27 +378,12 @@ int connect(int fd, const struct sockaddr *addr, socklen_t len)
     struct sockaddr_storage new_addr;
     socklen_t new_len;
     int loopback_bind;
-    unsigned short relay = 0;
-    if (addr && addr->sa_family == AF_INET && len >= sizeof(struct sockaddr_in)) {
-        struct sockaddr_in *sin = memcpy(&new_addr, addr, sizeof *sin);
-        new_len = sizeof *sin;
-        relay = relay_port(sin->sin_addr, ntohs(sin->sin_port));
-        sin->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        sin->sin_port = htons(relay);
-    } else if (addr && addr->sa_family == AF_INET6 && len >= sizeof(struct sockaddr_in6)
-               && IN6_IS_ADDR_V4MAPPED(&((const struct sockaddr_in6 *)addr)->sin6_addr)) {
-        struct sockaddr_in6 *sin6 = memcpy(&new_addr, addr, sizeof *sin6);
-        struct in_addr *ip4 = (struct in_addr *)&sin6->sin6_addr.s6_addr[12];
-        new_len = sizeof *sin6;
-        relay = relay_port(*ip4, ntohs(sin6->sin6_port));
-        ip4->s_addr = htonl(INADDR_LOOPBACK);
-        sin6->sin6_port = htons(relay);
+    int changed = rewrite(addr, len, 0, &new_addr, &new_len, &loopback_bind);
+    if (changed < 0) {
+        errno = ECONNREFUSED;
+        return -1;
     }
-    if (relay) {
-        log_rewrite("relay", addr, &new_addr);
-        return real_connect(fd, (const struct sockaddr *)&new_addr, new_len);
-    }
-    if (rewrite(addr, len, 0, &new_addr, &new_len, &loopback_bind)) {
+    if (changed) {
         log_rewrite("connect", addr, &new_addr);
         return real_connect(fd, (const struct sockaddr *)&new_addr, new_len);
     }

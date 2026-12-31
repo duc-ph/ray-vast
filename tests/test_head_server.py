@@ -89,6 +89,8 @@ def test_a_good_enrollment_gives_the_files_and_the_cert_opens_port_b(env):
                       "metrics": True, "num_cpus": 8}  # the node type's declared CPU, not the container's 7.68 cores
     slot = env.state.slots["slot-1"]
     assert (slot.status, slot.instance_id, env.state.enrolled, env.ended) == ("setting-up", 11, {11}, [])
+    routes = [f"127.0.0.1 {env.ports['70004']}", f"127.0.0.1 {env.ports['70005']}"]  # the two agents, before the worker starts Ray
+    assert (env.tmp / "agent_routes").read_text().splitlines()[1:] == sorted(routes)
     (env.tmp / "node.pem").write_text(cert_pem)
     (env.tmp / "node.key").write_text(key_pem)
     beat = requests.post(f"{env.url_b}/heartbeat", json={"instance_id": 11}, verify=env.ca_file, timeout=30,
