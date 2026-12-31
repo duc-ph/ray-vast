@@ -337,7 +337,7 @@ def up(config_path, raw_config, session, ssh, *, wheel=None, vast_key, operator_
         "RAY_USE_TLS": "1", "RAY_TLS_SERVER_CERT": f"{secrets}/head.pem", "RAY_TLS_SERVER_KEY": f"{secrets}/head.key",
         "RAY_TLS_CA_CERT": f"{secrets}/ca.pem", "RAY_AUTH_MODE": "token", "RAY_AUTH_TOKEN_PATH": f"{secrets}/token",
         "LD_PRELOAD": shim_path, "RAYVAST_PUBLIC_IP": head_ip, "RAYVAST_PRIVATE_IP": private_ip,
-        "RAYVAST_LOCALHOST_PORTS": f"{JOB_PORT},{RUNTIME_ENV_PORT}",
+        "RAYVAST_LOCALHOST_PORTS": f"{JOB_PORT},{RUNTIME_ENV_PORT}", "RAYVAST_AGENT_ROUTES": "/tmp/rayvast_agent_routes",
     }
     volumes = f"-v {work}:{work}"
     if provider["metrics"]:

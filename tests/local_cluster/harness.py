@@ -154,7 +154,7 @@ class Cluster:
             "RAY_TLS_SERVER_KEY": "/work/secrets/head.key", "RAY_TLS_CA_CERT": "/work/secrets/ca.pem",
             "RAY_AUTH_MODE": "token", "RAY_AUTH_TOKEN_PATH": "/work/secrets/token",
             "LD_PRELOAD": "/work/librayvast_shim.so", "RAYVAST_PUBLIC_IP": ip, "RAYVAST_PRIVATE_IP": ip,
-            "RAYVAST_LOCALHOST_PORTS": "6384,6385",
+            "RAYVAST_LOCALHOST_PORTS": "6384,6385", "RAYVAST_AGENT_ROUTES": "/tmp/rayvast_agent_routes",
             "AWS_ENDPOINT_URL": self.moto_url, "AWS_ACCESS_KEY_ID": "x", "AWS_SECRET_ACCESS_KEY": "x",
             "AWS_DEFAULT_REGION": REGION, "PYTHONPATH": "/e2e", **extra_env,
         }

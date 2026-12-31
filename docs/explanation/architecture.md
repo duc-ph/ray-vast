@@ -62,6 +62,7 @@ vast maps up to 64 ports of the host to the same ports of the container. Ray adv
 Ray uses 6 of the ports itself. Each Ray worker process needs one of the others. This limits [the number of processes at once](../libraries/many-tasks.md#the-number-of-processes-at-once).
 
 A container does not own the public IP that Ray advertises. So ray-vast loads a small library (`LD_PRELOAD`) into the Ray processes on all nodes. It translates between the public and the private IP.
+Ray's dashboard uses plain HTTP to the agents of each worker, for example to show the log of a job. On the head, the library sends these connections through a TLS relay.
 
 The ports of the head are:
 

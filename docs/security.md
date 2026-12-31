@@ -15,7 +15,7 @@ Read this page before you run a cluster with private data or valuable credential
 | Threat | Protection |
 |---|---|
 | Someone on the internet or a co-tenant reads or changes Ray traffic | TLS on all Ray connections. |
-| Someone calls Ray, or runs a job | Every Ray call needs the token. The HTTP ports of the Ray agents listen on 127.0.0.1 only, and the head destroys a worker whose agent answers without the token. |
+| Someone calls Ray, or runs a job | Every Ray call needs the token. The HTTP agents of Ray listen on 127.0.0.1 only. The head reads the agents of a worker through TLS, and the worker accepts only the certificate of the head. The head destroys a worker whose agent answers without the token. |
 | Someone reads the rental request or the container log on vast | They hold no cluster secret. The request holds a one-time join token, and the [registry login](#the-registry-login-goes-to-every-host) of a private image. |
 | A stranger joins the cluster | The head accepts only an instance that it rented, from the IP of that instance, with its join token, once. |
 | A fake head sends code to a worker | The worker checks the SHA-256 of the code and of the CA. |

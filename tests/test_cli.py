@@ -349,6 +349,7 @@ def test_up_starts_the_head_with_tls_a_token_and_a_private_dashboard(up):
         "RAY_TLS_CA_CERT": f"{secrets}/ca.pem", "RAY_AUTH_MODE": "token", "RAY_AUTH_TOKEN_PATH": f"{secrets}/token",
         "RAY_enable_autoscaler_v2": "1", "RAY_CLOUD_INSTANCE_ID": "head", "RAY_NODE_TYPE_NAME": "head",
         "LD_PRELOAD": "/site-packages/ray_vast/shim/librayvast_shim.so", "RAYVAST_LOCALHOST_PORTS": "6384,6385",
+        "RAYVAST_AGENT_ROUTES": "/tmp/rayvast_agent_routes",
         "RAYVAST_PUBLIC_IP": env["RAYVAST_PUBLIC_IP"]}
     assert f"--node-ip-address={env['RAYVAST_PUBLIC_IP']}" in words and f"--autoscaling-config={WORK}/cluster.yaml" in words
     assert "--num-cpus=0" in words  # the head runs no tasks

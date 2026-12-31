@@ -67,10 +67,16 @@ class World:
     """Ports (one reserved block in 20000-29999): head A and B, vast, and the 64 worker host ports. `identity_ports`:
     the number of identity ports that vast maps (the env has VAST_TCP_PORT_70000 up to this count)."""
 
-    def __init__(self, tmp_path, *, head_ip="127.0.0.1", public_ip="127.0.0.1",
+    def __init__(self, tmp_path, *, head_ip=None, public_ip="127.0.0.1",
                  api_key="FAKEKEY-vast-container-api-key", join_token="FAKEJOINTOKEN" + "ab" * 26, instance_id=424242,
                  identity_ports=64):
         self.pki_dir = Path(tmp_path) / "pki"
+        if head_ip is None:
+            # An address of this machine that is not on the loopback interface. The worker's private IP is then the same address,
+            # and its agent relay and the agent (on 127.0.0.1) can have the same port, as on a real worker.
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                probe.connect(("192.0.2.1", 9))
+                head_ip = probe.getsockname()[0]
         self.ca_pem, self.token = pki.write_head_files(self.pki_dir, head_ip)
         self.started = False
         self.api_key = api_key

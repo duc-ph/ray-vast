@@ -17,6 +17,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from . import pki
+from .agent_relay import AgentRelay
 from .config import MIN_DIRECT_PORTS
 from .vast_api import IDENTITY_PORTS
 
@@ -115,7 +116,8 @@ class HeadServer:
     candidate or worker only through it, and makes no vast or AWS call of its own. Call it without `state.lock`."""
 
     def __init__(self, state, end, ca_cert_pem, ca_key_pem, head_cert_path, head_key_path, token, shim_bytes,
-                 bootstrap_bytes, head_ip, port_a, port_b, cluster, metrics, clock=time.time):
+                 bootstrap_bytes, head_ip, port_a, port_b, cluster, metrics, routes_path,
+                 clock=time.time):
         self.state, self.end, self.clock = state, end, clock
         self.ca_cert_pem, self.ca_key_pem, self.token = ca_cert_pem, ca_key_pem, token
         self.shim_bytes, self.bootstrap_bytes = shim_bytes, bootstrap_bytes
@@ -124,8 +126,10 @@ class HeadServer:
         self.port_a, self.port_b = port_a, port_b
         self._head_cert_path, self._head_key_path = head_cert_path, head_key_path
         self._servers = []
+        self._agent_relay = AgentRelay(routes_path, ca_cert_pem, head_cert_path, head_key_path)
 
     def start(self):
+        self._agent_relay.start()
         ctx_a = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx_a.load_cert_chain(self._head_cert_path, self._head_key_path)
         ctx_b = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -142,6 +146,7 @@ class HeadServer:
             server.shutdown()
             server.server_close()
         self._servers = []
+        self._agent_relay.stop()
 
     def enroll(self, body, source_ip):
         """Return (status, answer) for POST /enroll. The checks run in a fixed order. No vast call."""
@@ -256,6 +261,7 @@ class HeadServer:
             self.end(cand, "no free slot")
             return 403, {"reason": "no free slot"}
 
+        self._agent_relay.add_worker(cand.public_ip, ports.values(), [ports[70004], ports[70005]])
         log.info("enrolled instance %s (machine %s, ip %s) into %s", instance_id, cand.machine_id, cand.public_ip,
                  slot.id)
         return 200, {

@@ -10,6 +10,7 @@ import hashlib
 import http.client
 import json
 import os
+import selectors
 import signal
 import socket
 import ssl
@@ -51,6 +52,10 @@ HAIRPIN_READ_S = 1  # for each accepted connection: a silent one (a port scan) i
 HEARTBEAT_INTERVAL_S = 30
 HEARTBEAT_TIMEOUT_S = 300  # no successful heartbeat for this long: destroy (the head side has the same limit)
 CALL_THREADS = {}  # url -> the thread of the last call to it (`call`); only the main thread calls `call`
+
+
+AGENT_CONNECTIONS = 16  # at most, for each agent; each one takes a thread of the container's process limit
+AGENT_TIMEOUT_S = 10
 
 
 class Stop(Exception):
@@ -232,6 +237,58 @@ def destroy(state, reason):
         time.sleep(3600)
 
 
+def pipe(a, b):
+    """Copy bytes both ways until one side closes. One thread, because an SSLSocket is not safe for two."""
+    with selectors.DefaultSelector() as selector:
+        for sock in (a, b):
+            sock.settimeout(None)
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)  # no idle limit: a job can be silent for hours
+            selector.register(sock, selectors.EVENT_READ)
+        while True:
+            ready = [s for s in (a, b) if isinstance(s, ssl.SSLSocket) and s.pending()]
+            for sock in ready or [key.fileobj for key, _ in selector.select()]:
+                sock.setblocking(False)  # readable can also mean a part of a TLS record, or no data at all (a session ticket)
+                try:
+                    data = sock.recv(65536)
+                except (ssl.SSLWantReadError, BlockingIOError):
+                    continue
+                finally:
+                    sock.setblocking(True)
+                if not data:
+                    return
+                (b if sock is a else a).sendall(data)
+
+
+def serve_agent(private_ip, port, head_ip, ctx):
+    """The worker's end of agent_relay.py: Ray's HTTP agent listens on 127.0.0.1:port (the shim), this listens on the public
+    side of the same port. It accepts only the head, by IP and by cert, and sends the bytes on to the agent."""
+    listener = socket.create_server((private_ip, port))
+    slots = threading.BoundedSemaphore(AGENT_CONNECTIONS)
+
+    def relay(conn):
+        try:
+            with conn:
+                conn.settimeout(AGENT_TIMEOUT_S)
+                with ctx.wrap_socket(conn, server_side=True) as tls:
+                    if ("IP Address", head_ip) in tls.getpeercert()["subjectAltName"]:
+                        with socket.create_connection(("127.0.0.1", port), timeout=AGENT_TIMEOUT_S) as agent:
+                            pipe(tls, agent)
+        except OSError as e:
+            log(f"agent relay: {type(e).__name__}")
+        finally:
+            slots.release()
+
+    def accept():
+        while True:
+            conn, (ip, _) = listener.accept()
+            if ip != head_ip or not slots.acquire(blocking=False):
+                conn.close()
+                continue
+            threading.Thread(target=relay, args=(conn,), daemon=True).start()
+
+    threading.Thread(target=accept, daemon=True).start()
+
+
 def main():
     env = os.environ
     missing = [name for name in ("CONTAINER_ID", "CONTAINER_API_KEY") if not env.get(name)]
@@ -391,6 +448,11 @@ def main():
         private_ip = probe.getsockname()[0]
         probe.close()
         agent_ports = [ports["70004"], ports["70005"]]
+        agent_ctx = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH, cadata=ca_pem.decode())
+        agent_ctx.load_cert_chain(f"{RAYVAST_DIR}/node.pem", f"{RAYVAST_DIR}/node.key")
+        agent_ctx.verify_mode = ssl.CERT_REQUIRED
+        for port in agent_ports:
+            serve_agent(private_ip, port, head_ip, agent_ctx)
         # The container's process limit (pids.max): cgroup v2 file, else cgroup v1 file. "max" (a ValueError) or no file: no limit.
         pids_dir = CGROUP_DIR if cgroup_version == "v2" else f"{CGROUP_DIR}/pids"
         try:

@@ -30,7 +30,7 @@ def running(tmp_path_factory):
     # The ports come from a port block of the fake worker world, so a bootstrap test in another process never gets them.
     port_a, port_lock = reserve_ports(67)
     server = HeadServer(None, None, ca_cert, ca_key, tmp / "head.pem", tmp / "head.key", TOKEN, b"SHIM", b"print('boot')", "127.0.0.1",
-                        port_a, port_a + 1, "c1", metrics=True)
+                        port_a, port_a + 1, "c1", metrics=True, routes_path=tmp / "agent_routes")
     server.start()
     socks = []  # 64 local listening sockets that stand in for the identity ports on the public IP
     for _ in range(64):

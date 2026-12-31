@@ -167,7 +167,7 @@ def test_enrolls_and_starts_ray_with_the_right_flags_and_env(world, tmp_path):
     assert env["RAY_TLS_SERVER_CERT"] == f"{run.dir}/node.pem" and env["RAY_TLS_SERVER_KEY"] == f"{run.dir}/node.key"
     assert env["RAY_TLS_CA_CERT"] == f"{run.dir}/ca.pem" and env["RAY_AUTH_TOKEN_PATH"] == f"{run.dir}/token"
     assert env["LD_PRELOAD"] == f"{run.dir}/librayvast_shim.so"
-    assert env["RAYVAST_PUBLIC_IP"] == "127.0.0.1" and env["RAYVAST_PRIVATE_IP"] == "127.0.0.1"
+    assert env["RAYVAST_PUBLIC_IP"] == "127.0.0.1" and env["RAYVAST_PRIVATE_IP"] == world.head_ip
     assert env["RAYVAST_LOCALHOST_PORTS"] == f"{p + 4},{p + 5}"
     assert env["RAYVAST_OWN_PORTS"] == ",".join(str(p + i) for i in range(64))
     assert env["RAY_num_workers_soft_limit"] == "5"  # min(the declared CPU 5, 58 ports // 2)

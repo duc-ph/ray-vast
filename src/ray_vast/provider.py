@@ -27,6 +27,7 @@ Every path that ends a candidate or worker, in the provider and in the head serv
 Unknown node IDs: `node_tags` returns `{}` (v2 then skips the node as unmanaged), `is_running` returns False.
 """
 import logging
+import os
 import secrets
 import threading
 import time
@@ -115,7 +116,8 @@ class VastNodeProvider(NodeProvider):
             self.state, self._end, ca_cert, ca_key, secrets_dir / "head.pem", secrets_dir / "head.key",
             read("token").decode().strip(),
             (package / "shim" / "librayvast_shim.so").read_bytes(), (package / "worker" / "bootstrap.py").read_bytes(),
-            self._head_ip, cfg["port_a"], cfg["port_b"], cluster_name, metrics=cfg["metrics"], clock=clock)
+            self._head_ip, cfg["port_a"], cfg["port_b"], cluster_name, metrics=cfg["metrics"],
+            routes_path=os.environ["RAYVAST_AGENT_ROUTES"], clock=clock)
         if start_threads:
             self.head_server.start()
             self._thread = threading.Thread(target=self._reconcile_loop, name="ray-vast-reconcile", daemon=True)

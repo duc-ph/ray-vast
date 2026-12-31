@@ -12,7 +12,7 @@ import time
 import boto3
 import pytest
 
-from cluster import ADMIN_PROFILE, JOBS
+from cluster import ADMIN_PROFILE, BIN, JOBS
 from libraries_setup import expected_limits, host_facts
 from livejob import workdir
 from liverun import wait_until
@@ -172,13 +172,28 @@ def test_network_battery_and_no_token_on_the_wire(record, lifecycle, session_env
         record.check(f"{cid}: agent port answers 401 without the token", n["agent_http_no_token"] == 401, n["agent_http_no_token"])
         record.check(f"{cid}: runtime-env port answers 401 without the token", n["runtime_env_no_token"] == 401, n["runtime_env_no_token"])
         for port in ("dashboard_agent_listen_port", "runtime_env_agent_port"):
-            record.check(f"{cid}: {port} listens on 127.0.0.1 only", n["listen"].get(port) == ["127.0.0.1"], n["listen"].get(port))
+            # Ray's agent on 127.0.0.1, and the relay of the bootstrap on the interface
+            listen = n["listen"].get(port) or []
+            record.check(f"{cid}: {port} listens on 127.0.0.1 and on the private IP", len(listen) == 2 and "127.0.0.1" in listen and
+                         "0.0.0.0" not in listen, listen)
+            url = f"http://{n['ip']}:{n['agent_ports'].get(port)}/"
+            code = subprocess.run(["curl", "-s", "-m", "15", "-o", "/dev/null", "-w", "%{http_code}", url], capture_output=True, text=True,
+                                  timeout=30, check=False).stdout
+            record.check(f"{cid}: {port} gives a stranger no HTTP answer", code == "000", code)
     ips = sorted({n["ip"] for n in nodes})
     secrets_dir = f"/home/ubuntu/ray-vast-{lifecycle.name}/secrets"
     lifecycle.ssh("sudo rm -f /tmp/rv_cap.pcap; (sudo timeout 600 tcpdump -i ens5 -w /tmp/rv_cap.pcap not port 22 >/dev/null 2>&1 &)")
     battery = lifecycle.job(session_env, ["python", "network_battery.py", ips[0], ips[1]], record.dir, name="battery",
                             working_dir=workdir(JOBS / "network_battery.py"), timeout=1800)
+    ray = [str(BIN / "ray")]
+    on_worker = subprocess.run([*ray, "job", "submit", "--entrypoint-num-gpus", "1", "--", "nvidia-smi", "-L"], env=session_env,
+                               capture_output=True, text=True, timeout=600, check=False)
+    envs = subprocess.run([*ray, "list", "runtime-envs"], env=session_env, capture_output=True, text=True, timeout=120, check=False)
     lifecycle.ssh("sudo pkill -INT tcpdump; sleep 3", check=False)
+    record.evidence("job_on_a_worker.txt", on_worker.stdout + on_worker.stderr + envs.stdout + envs.stderr)
+    record.check("`ray job submit --entrypoint-num-gpus 1` shows the log of a driver on a worker", on_worker.returncode == 0 and
+                 "\nGPU 0: " in on_worker.stdout, on_worker.stdout[-300:])
+    record.check("`ray list runtime-envs` reads the workers", envs.returncode == 0, envs.stderr[-300:])
     hits = lifecycle.ssh(f"sudo grep -c -a -F -f {secrets_dir}/token /tmp/rv_cap.pcap; ls -l /tmp/rv_cap.pcap", check=False)
     lifecycle.ssh("sudo rm -f /tmp/rv_cap.pcap", check=False)
     record.evidence("token_in_capture.txt", hits)

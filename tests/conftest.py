@@ -81,3 +81,12 @@ def no_leaked_processes():
             subprocess.run(["docker", "rm", "-f", *names], capture_output=True, check=False)
             leaked.append(f"containers {names}")
     assert not leaked, f"tests leaked processes or containers: {leaked}"
+
+
+def pytest_collection_modifyitems(config, items):
+    """The live tests cost money. `-m "not slow"` replaces the default `-m` of pyproject.toml, so it would select them too: they run
+    only with an `-m` that names them."""
+    if "live" not in config.option.markexpr:
+        live = [item for item in items if item.get_closest_marker("live")]
+        config.hook.pytest_deselected(items=live)
+        items[:] = [item for item in items if item not in live]

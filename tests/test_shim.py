@@ -302,3 +302,30 @@ def test_a_ray_head_that_advertises_a_public_ip_it_does_not_own_works_only_with_
     assert 'NODES ["ALIVE"]' in out["shim"], out["shim"][-2000:]
     assert "RESULT 7" in out["shim"] and "ERRNO99 0" in out["shim"], out["shim"][-2000:]
     assert "ERRNO99 0" not in out["control"] or "RESULT 7" not in out["control"], out["control"][-2000:]
+
+
+@pytest.mark.parametrize(("family", "prefix"), [("AF_INET", ""), ("AF_INET6", "::ffff:")])
+def test_a_connection_to_an_agent_of_a_worker_goes_to_the_relay(shimmed, tmp_path, family, prefix):
+    """The file has more routes than one read of the shim. The relay process itself (the pid in the file) must reach the worker."""
+    relay, direct = socket.create_server(("127.0.0.1", 0)), socket.create_server(("127.0.0.3", 0))
+    port, routes = direct.getsockname()[1], tmp_path / "routes"
+    lines = [f"198.51.100.{i % 250} {20000 + i}\n" for i in range(1000)] + [f"127.0.0.3 {port}\n"]
+    code = f"""
+        import os
+        own = {{own}}
+        if own:
+            open({str(routes)!r}, "w").write(f"{{{{os.getpid()}}}} {relay.getsockname()[1]}\\n" + {"".join(lines)!r})
+        def reached(port):
+            with socket.socket(socket.{family}) as s:
+                s.settimeout(5)
+                try:
+                    s.connect(({prefix + "127.0.0.3"!r}, port))
+                except ConnectionRefusedError:
+                    return "refused"
+                return s.getpeername()[:2]
+        print(json.dumps([reached({port}), reached({free_port()})]))
+    """
+    routes.write_text(f"1 {relay.getsockname()[1]}\n" + "".join(lines))
+    env = {"RAYVAST_AGENT_ROUTES": str(routes)}
+    assert shimmed(code.format(own=False), **env) == [[f"{prefix}127.0.0.1", relay.getsockname()[1]], "refused"]
+    assert shimmed(code.format(own=True), **env) == [[f"{prefix}127.0.0.3", port], "refused"]

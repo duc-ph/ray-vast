@@ -8,6 +8,7 @@
  *   RAYVAST_LOCALHOST_PORTS  comma list of ports that must listen on 127.0.0.1
  *   RAYVAST_OWN_PORTS        optional comma list: the ports that vast maps to this
  *                            container (a worker sets it; the head does not)
+ *   RAYVAST_AGENT_ROUTES     optional: the routes file of agent_relay.py (the head sets it)
  *   RAYVAST_SHIM_LOG         file; one line per rewrite
  *
  * Rules (IPv4 only; an AF_INET6 address is handled only when it is an
@@ -23,7 +24,9 @@
  *      containers on one host, or two hosts behind one NAT IP), and it has
  *      its own network namespace. A connect to one of its ports goes to the
  *      public IP unchanged, and hairpin NAT takes it to that container.
- *   5. everything else passes through unchanged.
+ *   5. connect(an agent of a worker, a line of AGENT_ROUTES) -> connect(127.0.0.1, port of the relay),
+ *      except in the process of the relay
+ *   6. everything else passes through unchanged.
  *
  * A bind for a port in LOCALHOST_PORTS (rule 1, or a bind that is already to
  * 127.0.0.1) also gets SO_REUSEPORT. Ray's dashboard agent binds its HTTP
@@ -69,6 +72,8 @@ static int n_own_ports;
 /* A copy, not the getenv() pointer: setproctitle (used by Ray's Python
  * processes) overwrites the original environ strings. */
 static char log_path[512];
+/* On the head only: the routes file of agent_relay.py. */
+static char routes_path[512];
 static volatile int initialized;
 
 /* Parse a comma list of ports into `ports`; return the count. */
@@ -154,6 +159,9 @@ static void init(void)
     log_path[0] = 0;
     if (s && strlen(s) < sizeof log_path)
         strcpy(log_path, s);
+    s = getenv("RAYVAST_AGENT_ROUTES");
+    if (s && strlen(s) < sizeof routes_path)
+        strcpy(routes_path, s);
     __sync_synchronize();
     initialized = 1;
     errno = saved_errno;
@@ -213,7 +221,7 @@ static int rewrite(const struct sockaddr *addr, socklen_t len, int is_bind,
                                              || port_listening(port))) {
         target = private_ip;                                 /* rules 2, 4 */
     } else {
-        return 0;                                            /* rule 5 */
+        return 0;                                            /* rule 6 */
     }
     if (!v6_any && ip4->s_addr == target.s_addr)
         return 0;
@@ -229,6 +237,46 @@ static int rewrite(const struct sockaddr *addr, socklen_t len, int is_bind,
     return 1;
 }
 
+/* The port of the relay on 127.0.0.1 if ip:port is an HTTP agent of a worker, else 0. The file is small, and a process
+ * makes few connections, so each connect reads it. Keeps errno. */
+static unsigned short relay_port(struct in_addr ip, unsigned short port)
+{
+    if (!routes_path[0])
+        return 0;
+    int saved_errno = errno;
+    int fd = open(routes_path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        errno = saved_errno;
+        return 0;
+    }
+    char ip_s[INET_ADDRSTRLEN], want[32], line[64];
+    inet_ntop(AF_INET, &ip, ip_s, sizeof ip_s);
+    snprintf(want, sizeof want, "%s %u", ip_s, port);
+    int pid = 0, relay = 0, found = 0, own = 0;
+    char buf[4096];
+    size_t len = 0;
+    ssize_t n;
+    while (!found && !own && (n = read(fd, buf, sizeof buf)) > 0)
+        for (ssize_t i = 0; i < n && !found && !own; i++) {
+            if (buf[i] != '\n') {
+                if (len < sizeof line - 1)
+                    line[len++] = buf[i];
+                continue;
+            }
+            line[len] = 0;
+            len = 0;
+            if (!relay) {
+                sscanf(line, "%d %d", &pid, &relay);
+                own = pid == (int)getpid();  /* the relay itself connects to the worker */
+            } else {
+                found = strcmp(line, want) == 0;
+            }
+        }
+    close(fd);
+    errno = saved_errno;
+    return found ? (unsigned short)relay : 0;
+}
+
 static void log_rewrite(const char *call, const struct sockaddr *old_addr,
                         const struct sockaddr_storage *new_addr)
 {
@@ -237,7 +285,7 @@ static void log_rewrite(const char *call, const struct sockaddr *old_addr,
     int saved_errno = errno;
 
     char old_s[INET6_ADDRSTRLEN], new_s[INET6_ADDRSTRLEN];
-    unsigned short port;
+    unsigned short port, new_port;
     const char *af;
     if (old_addr->sa_family == AF_INET) {
         const struct sockaddr_in *o = (const struct sockaddr_in *)old_addr;
@@ -245,6 +293,7 @@ static void log_rewrite(const char *call, const struct sockaddr *old_addr,
         inet_ntop(AF_INET, &o->sin_addr, old_s, sizeof old_s);
         inet_ntop(AF_INET, &n->sin_addr, new_s, sizeof new_s);
         port = ntohs(o->sin_port);
+        new_port = ntohs(n->sin_port);
         af = "inet";
     } else {
         const struct sockaddr_in6 *o = (const struct sockaddr_in6 *)old_addr;
@@ -252,6 +301,7 @@ static void log_rewrite(const char *call, const struct sockaddr *old_addr,
         inet_ntop(AF_INET6, &o->sin6_addr, old_s, sizeof old_s);
         inet_ntop(AF_INET6, &n->sin6_addr, new_s, sizeof new_s);
         port = ntohs(o->sin6_port);
+        new_port = ntohs(n->sin6_port);
         af = "inet6";
     }
 
@@ -285,7 +335,7 @@ static void log_rewrite(const char *call, const struct sockaddr *old_addr,
                        "%04d-%02d-%02dT%02d:%02d:%02d.%03ldZ %d %s %s %s:%u -> %s:%u af=%s\n",
                        tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour,
                        tm.tm_min, tm.tm_sec, ts.tv_nsec / 1000000, (int)getpid(),
-                       comm, call, old_s, port, new_s, port, af);
+                       comm, call, old_s, port, new_s, new_port, af);
     int fd = open(log_path, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0644);
     if (fd >= 0) {
         if (len > 0) {
@@ -324,6 +374,26 @@ int connect(int fd, const struct sockaddr *addr, socklen_t len)
     struct sockaddr_storage new_addr;
     socklen_t new_len;
     int loopback_bind;
+    unsigned short relay = 0;
+    if (addr && addr->sa_family == AF_INET && len >= sizeof(struct sockaddr_in)) {
+        struct sockaddr_in *sin = memcpy(&new_addr, addr, sizeof *sin);
+        new_len = sizeof *sin;
+        relay = relay_port(sin->sin_addr, ntohs(sin->sin_port));
+        sin->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        sin->sin_port = htons(relay);
+    } else if (addr && addr->sa_family == AF_INET6 && len >= sizeof(struct sockaddr_in6)
+               && IN6_IS_ADDR_V4MAPPED(&((const struct sockaddr_in6 *)addr)->sin6_addr)) {
+        struct sockaddr_in6 *sin6 = memcpy(&new_addr, addr, sizeof *sin6);
+        struct in_addr *ip4 = (struct in_addr *)&sin6->sin6_addr.s6_addr[12];
+        new_len = sizeof *sin6;
+        relay = relay_port(*ip4, ntohs(sin6->sin6_port));
+        ip4->s_addr = htonl(INADDR_LOOPBACK);
+        sin6->sin6_port = htons(relay);
+    }
+    if (relay) {
+        log_rewrite("relay", addr, &new_addr);
+        return real_connect(fd, (const struct sockaddr *)&new_addr, new_len);
+    }
     if (rewrite(addr, len, 0, &new_addr, &new_len, &loopback_bind)) {
         log_rewrite("connect", addr, &new_addr);
         return real_connect(fd, (const struct sockaddr *)&new_addr, new_len);
